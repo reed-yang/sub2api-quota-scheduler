@@ -847,6 +847,102 @@ func TestProbeEstimateOverlaysIdleWindowUntilSampled(t *testing.T) {
 	}
 }
 
+func TestRefreshKeyAccountIsNeverProbedOrEstimated(t *testing.T) {
+	cfg := probeConfig()
+	cfg.Accounts[3].RefreshKeyEnv = "REFRESH_KEY_8"
+	// A delivered probe on record from before the key was configured.
+	d, err := Evaluate(cfg, snaps(cfg, idleWindows(), livePriorities()), GroupRouting{}, probedState(testNow.Add(-time.Hour)), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range d.Accounts {
+		if a.ID == 8 && a.Win7d.State != WindowIdle {
+			t.Fatalf("refreshed account must not get an estimate: %+v", a)
+		}
+	}
+	if got := probeActions(d); len(got) != 0 {
+		t.Fatalf("refreshed account must not be probed: %+v", got)
+	}
+}
+
+// refreshSnaps puts my-sub, which has a refresh key, on an ended 7d window.
+func refreshSnaps(cfg *Config) []AccountSnapshot {
+	wins := liveWindows()
+	wins[1] = [2]Window{{State: WindowIdle, Reset: time.Date(2026, 9, 28, 8, 0, 0, 0, time.UTC), SampledAt: time.Date(2026, 9, 25, 18, 59, 29, 0, time.UTC)}, {State: WindowIdle}}
+	return snaps(cfg, wins, livePriorities())
+}
+
+func refreshConfig() *Config {
+	cfg := testConfig()
+	cfg.Accounts[4].RefreshKeyEnv = "REFRESH_KEY_1" // my-sub
+	return cfg
+}
+
+func TestPlanRefreshesEligibility(t *testing.T) {
+	cfg := refreshConfig()
+	hasKey := map[int64]bool{1: true}
+	got, warns := planRefreshes(cfg, refreshSnaps(cfg), State{}, hasKey, testNow)
+	if len(got) != 1 || got[0].Type != "refresh" || got[0].AccountID != 1 || got[0].Model != cfg.ProbeModel || got[0].Result != "" || len(warns) != 0 {
+		t.Fatalf("idle account with a key must be refreshed: %+v %v", got, warns)
+	}
+	if !strings.HasPrefix(got[0].Reason, "7d window ended 2026-09-28T08:00:00Z with no sample since") {
+		t.Fatalf("reason=%q", got[0].Reason)
+	}
+	ss := refreshSnaps(cfg)
+	ss[4].Win7d = Window{State: WindowUnknown}
+	if got, _ := planRefreshes(cfg, ss, State{}, hasKey, testNow); len(got) != 1 || !strings.HasPrefix(got[0].Reason, "no 7d sample on record") {
+		t.Fatalf("unknown window must be refreshed: %+v", got)
+	}
+	attempt := func(ago time.Duration) State {
+		return State{Refreshes: map[int64]int64{1: testNow.Add(-ago).Unix()}}
+	}
+	for name, tc := range map[string]struct {
+		mutate func(ss []AccountSnapshot)
+		prev   State
+	}{
+		"known":         {func(ss []AccountSnapshot) { ss[4].Win7d = known(40, testNow.Add(30*time.Hour)) }, State{}},
+		"unschedulable": {func(ss []AccountSnapshot) { ss[4].Schedulable = false }, State{}},
+		"inactive":      {func(ss []AccountSnapshot) { ss[4].Status = "error" }, State{}},
+		"cooldown":      {func(ss []AccountSnapshot) {}, attempt(30 * time.Minute)},
+	} {
+		ss := refreshSnaps(cfg)
+		tc.mutate(ss)
+		if got, _ := planRefreshes(cfg, ss, tc.prev, hasKey, testNow); len(got) != 0 {
+			t.Fatalf("%s: unexpected refresh %+v", name, got)
+		}
+	}
+	if got, _ := planRefreshes(cfg, refreshSnaps(cfg), attempt(61*time.Minute), hasKey, testNow); len(got) != 1 {
+		t.Fatalf("attempt 61 minutes ago must be retried: %+v", got)
+	}
+	// Idle accounts without a key setting are left to the probe.
+	if got, _ := planRefreshes(testConfig(), refreshSnaps(cfg), State{}, hasKey, testNow); len(got) != 0 {
+		t.Fatalf("account without refresh_key_env must not be refreshed: %+v", got)
+	}
+	got, warns = planRefreshes(cfg, refreshSnaps(cfg), State{}, map[int64]bool{}, testNow)
+	if len(got) != 0 || len(warns) != 1 || !strings.Contains(warns[0], "account 1 (my-sub)") || !strings.Contains(warns[0], "REFRESH_KEY_1") {
+		t.Fatalf("missing key must warn and plan nothing: %+v %v", got, warns)
+	}
+}
+
+func TestPlanRefreshesCapsPerRun(t *testing.T) {
+	cfg := testConfig()
+	wins := liveWindows()
+	hasKey := map[int64]bool{}
+	for i := 1; i < len(cfg.Accounts); i++ {
+		a := &cfg.Accounts[i]
+		a.RefreshKeyEnv = "REFRESH_KEY_" + a.Name
+		hasKey[a.ID] = true
+		wins[a.ID] = [2]Window{{State: WindowIdle, Reset: idleEnded}, {State: WindowIdle}}
+	}
+	got, warns := planRefreshes(cfg, snaps(cfg, wins, livePriorities()), State{}, hasKey, testNow)
+	if len(got) != maxRefreshesPerRun || got[0].AccountID != 11 {
+		t.Fatalf("expected %d refreshes in base order, got %+v", maxRefreshesPerRun, got)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], "refresh cap") {
+		t.Fatalf("expected cap warning: %v", warns)
+	}
+}
+
 func TestEstimatedWindowCanBeDrained(t *testing.T) {
 	cfg := drainConfig()
 	cfg.RestartIdleWindows = true

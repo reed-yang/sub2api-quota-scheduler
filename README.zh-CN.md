@@ -47,6 +47,8 @@ sub2api v0.2.0 自己回答不了这个问题：
 5. **执行保留**（标记了 `enforce_ceiling` 的账号）：7 天用量达到 `ceiling_percent` 就设为不可调度直到窗口重置再恢复，且只恢复自己关掉的账号；Fable（`7d_oi`）用量达到 `fable_ceiling_percent` 就写一条分组路由把 `fable_model_pattern` 导向其它账号，重置后撤销。不是自己写的路由一律不动，只告警。
 6. **临期抢流**（可选，`drain_hours`）：某个未被排除的订阅在这么多小时内就要重置时，写一条分组路由（`drain_model_pattern`，默认 `claude-*`）只指向该账号。sub2api 在粘性之前先看路由，所以**已有会话**也会转到它上面；它被限流时 sub2api 回落到正常的优先级选择，恢复后路由再把流量拉回来。每次切换丢一次提示缓存，抢流期间 relay 被绕过。标记了 `enforce_ceiling` 或 `drain_exempt` 的账号永远不会成为抢流目标。开启一次抢流要求剩余额度不低于 `min_urgent_headroom_percent`，避免为了几个百分点把所有活跃会话都搬走；已经由调度器开启的抢流不受此限制，会一直持续到该账号触及自身上限（未保留账号即 100%）。
 7. **重启闲置窗口**（可选，`restart_idle_windows`）：处于 `idle`、状态正常、可调度且未标记 `probe_exempt` 的订阅账号，会通过 sub2api 的账号测试接口收到一条探测消息（一句 "hi"，模型由 `probe_model` 指定，默认 `claude-haiku-4-5-20251001`）。这一条消息足以让 Anthropic 开启下一个 7 天窗口，账号一周后就能再次进入紧急池，而不是永远闲置在 relay 后面。测试接口不会回写用量采样，所以调度器把探测（连同当时看到的那个已结束窗口）记进状态文件，把窗口当作 `estimated`，直到 sub2api 采到任何更新的数据：无论是活跃窗口还是更晚结束的窗口，都会让估算作废。完全没有 7 天采样的账号也按同样方式探测。条件：账号状态正常、可调度或正被本轮解除保留、未标记 `probe_exempt`。两次探测至少间隔 `probe_cooldown_hours`；失败也会记录并在冷却后重试；每轮最多发 3 次探测，每次独立 60 秒超时。探测总是最后执行，不影响本轮排序。
+
+   **刷新在 sub2api 之外也在用的账号**（按账号配置 `refresh_key_env`，与 `restart_idle_windows` 无关）：账号主人自己也直接在用的 `setup-token` 订阅，真实窗口会在 sub2api 看不到的地方走完、重置。sub2api 只从网关响应里采样这类账号，测试接口不采样，所以记录的重置时间一过，账号就显示为 `idle`、排到最后、没有流量，也就永远等不到新采样。配置了 `refresh_key_env` 的账号，在读取之后、状态正常且可调度、窗口为 `idle` 或从未采样时，调度器用该环境变量里的 API key 向 `POST /v1/messages` 发一条 `max_tokens: 1` 的消息（模型为 `probe_model`），再重新读取账号，本轮就按新采样排序。两次尝试至少间隔 1 小时，每轮最多 3 次，每次独立 60 秒超时；失败只记 warning，1 小时后重试；`plan` 和 `shadow` 从不发送。决策日志把它们记在 `refreshes` 下，和 `actions` 分开。这类账号永远不会被探测，也不会得到估算窗口，因为估算假设没有别人在用这个账号。sub2api 侧需要一次性设置：建一个只绑定这个账号、且不限制为 Claude Code 客户端的分组，为该分组建一个 API key，把它按配置的变量名写进 `/etc/sub2api-quota-scheduler/env`（例如 `SUB2API_QUOTA_SCHEDULER_REFRESH_KEY_1=sk-...`）。分组必须专用：sub2api 在分组内按全局优先级选账号，共享分组的 key 会落到排在最前的那个账号上。
 8. **记录**一行 JSON 决策到 stdout 和 `decisions.jsonl`，并保存一个很小的状态文件。
 
 除保留和抢流之外都是"软"的：只影响**新**会话落在哪里。已有会话由 sub2api 的粘性机制留在原账号，sub2api 自己的限流和阈值逻辑照常生效。
@@ -80,7 +82,7 @@ sub2api v0.2.0 自己回答不了这个问题：
 
 ## 配置项
 
-见 [`deploy/config.example.json`](deploy/config.example.json)。各键含义与英文 README 的配置表一致：`base_url`、`admin_key_env`、`mode`、`group_id`、`lookahead_hours`、`min_urgent_headroom_percent`、`hysteresis_ratio`、`default_ceiling_percent`、`default_fable_ceiling_percent`、`fable_model_pattern`、`drain_hours`（默认 0 关闭）、`drain_model_pattern`、`restart_idle_windows`（默认关闭）、`probe_model`、`probe_cooldown_hours`（默认 6）、`accounts[]`（账号可加 `drain_exempt`、`probe_exempt`、`window_max_age_hours`）。`kind` 为 `relay` 的账号（看不到内部额度的 API key 中转）永远只按基础顺序排；由 relay-sync 喂窗口的中转账号是例外，它按 `subscription` 声明并设 `window_max_age_hours`。
+见 [`deploy/config.example.json`](deploy/config.example.json)。各键含义与英文 README 的配置表一致：`base_url`、`admin_key_env`、`mode`、`group_id`、`lookahead_hours`、`min_urgent_headroom_percent`、`hysteresis_ratio`、`default_ceiling_percent`、`default_fable_ceiling_percent`、`fable_model_pattern`、`drain_hours`（默认 0 关闭）、`drain_model_pattern`、`restart_idle_windows`（默认关闭）、`probe_model`、`probe_cooldown_hours`（默认 6）、`accounts[]`（账号可加 `drain_exempt`、`probe_exempt`、`window_max_age_hours`，以及仅限订阅账号的 `refresh_key_env`：存放一个 API key 的环境变量名，该 key 所属分组只绑定这个账号，用来刷新它的 7 天采样，见第 7 步）。`kind` 为 `relay` 的账号（看不到内部额度的 API key 中转）永远只按基础顺序排；由 relay-sync 喂窗口的中转账号是例外，它按 `subscription` 声明并设 `window_max_age_hours`。
 
 ## relay-sync
 
@@ -104,8 +106,9 @@ sub2api-quota-scheduler relay-sync --config /etc/sub2api-quota-scheduler/relay-s
 - `relay-sync` 另外读本地 `GET /api/v1/admin/accounts/<id>`，以及上游的 `POST /api/v1/auth/login` 和 `GET /api/v1/admin/accounts`；唯一的写是 `POST /api/v1/admin/accounts/bulk-update`，只带一个账号 id 和三个 `passive_usage_*` 键（合并而非替换 `extra`），写完回读确认，没落上就失败。它不写上游，不跟随 HTTP 重定向（否则登录请求体会被重放到别的主机），报错只带状态码、不带可能回显凭据的响应体。
 - 写（仅 apply）：`PUT /api/v1/admin/accounts/<id>` 只带 `priority`；`POST /api/v1/admin/accounts/<id>/schedulable`；`PUT /api/v1/admin/groups/<id>` 只带 `model_routing` 与 `model_routing_enabled`。绝不发送 `extra`、`credentials`、`group_ids`、`status`。
 - 开启 `restart_idle_windows` 后：`POST /api/v1/admin/accounts/<id>/test` 只带 `model_id`，每个账号每个冷却期最多一次、每轮最多三次，且只针对上次采样显示已经结束的窗口（或完全没有采样的账号）。这会通过该账号真实发送一条消息（几百 token）。sub2api 侧的副作用：测试成功会清掉该账号的限流记录；上游返回 403 时 sub2api 会把账号状态置为 `error`，从所有调度中移除，调度器之后既不会再探测也不会恢复它。
+- 配置了 `refresh_key_env` 时（仅 apply）：`POST /v1/messages` 只带 `model`、`max_tokens: 1` 和一条 "hi" 消息，使用该账号自己的 API key，每个账号每小时最多一次、每轮最多三次，且只在 sub2api 上次采样显示窗口已经结束（或完全没有采样）时发送。这会通过该账号的专用分组真实发送一条消息。
 - 任何读取失败或账号缺失都会在写入前中止。
-- admin key 只从环境变量读取，不会出现在任何日志里。详见 [SECURITY.md](SECURITY.md)。
+- admin key 和刷新用的 key 只从环境变量读取，不会出现在任何日志里。详见 [SECURITY.md](SECURITY.md)。
 
 ## 局限
 

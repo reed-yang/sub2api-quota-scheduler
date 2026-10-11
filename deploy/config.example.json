@@ -21,6 +21,6 @@
     { "id": 8, "name": "team-plan", "kind": "subscription" },
     { "id": 1, "name": "personal-max", "kind": "subscription",
       "ceiling_percent": 60, "fable_ceiling_percent": 80, "enforce_ceiling": true,
-      "probe_exempt": true }
+      "probe_exempt": true, "refresh_key_env": "SUB2API_QUOTA_SCHEDULER_REFRESH_KEY_1" }
   ]
 }

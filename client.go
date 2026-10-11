@@ -223,6 +223,65 @@ func (c *AdminClient) ProbeAccount(ctx context.Context, id int64, model string) 
 	}
 }
 
+// SendRefresh sends one minimal message through sub2api's gateway with a user
+// API key. sub2api samples a setup-token account's 7d window only from gateway
+// responses, so this is how an account also used outside sub2api gets a fresh
+// sample; the key's group must bind that account alone. Success means a 2xx
+// JSON message. Errors carry the status and at most 512 bytes of the body,
+// never the key.
+func (c *AdminClient) SendRefresh(ctx context.Context, apiKey, model string) error {
+	raw, err := json.Marshal(map[string]any{
+		"model":      model,
+		"max_tokens": 1,
+		"messages":   []map[string]string{{"role": "user", "content": "hi"}},
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/v1/messages", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("x-api-key", apiKey)
+	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	client := c.ProbeHTTP
+	if client == nil {
+		client = c.HTTP
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("refresh message: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("refresh message: status %d: read body: %w", resp.StatusCode, err)
+	}
+	var msg struct {
+		Type string `json:"type"`
+	}
+	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
+	if ok && json.Unmarshal(body, &msg) == nil && msg.Type == "message" {
+		return nil
+	}
+	snippet := string(body)
+	if apiKey != "" {
+		// An upstream error could echo the request headers. Redact before
+		// the cut, which could otherwise leave a partial key unmatched.
+		snippet = strings.ReplaceAll(snippet, apiKey, "[redacted]")
+	}
+	if len(snippet) > 512 {
+		snippet = snippet[:512]
+	}
+	snippet = strings.TrimSpace(snippet)
+	if ok {
+		return fmt.Errorf("refresh message: status %d, body is not a message: %s", resp.StatusCode, snippet)
+	}
+	return fmt.Errorf("refresh message: status %d: %s", resp.StatusCode, snippet)
+}
+
 // readLine returns the next line, keeping at most limit bytes of it and
 // discarding the rest, so an oversized upstream error cannot abort the read.
 // truncated reports whether anything was dropped.

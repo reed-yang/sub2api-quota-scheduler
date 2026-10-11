@@ -69,11 +69,17 @@ func command(name string, args []string) error {
 		}
 	}
 	write := name == "run" && cfg.Mode == "apply"
+	refreshKeys := map[int64]string{}
+	for _, a := range cfg.Accounts {
+		if a.RefreshKeyEnv != "" {
+			refreshKeys[a.ID] = os.Getenv(a.RefreshKeyEnv)
+		}
+	}
 	// Probes stream a real upstream completion, so allow more than the
 	// loopback reads and writes need.
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
-	d, err := runOnce(ctx, cfg, NewAdminClient(cfg.BaseURL, key), *stateDir, write, now)
+	d, err := runOnce(ctx, cfg, NewAdminClient(cfg.BaseURL, key), refreshKeys, *stateDir, write, now)
 	if err != nil {
 		return err
 	}
@@ -82,8 +88,10 @@ func command(name string, args []string) error {
 	return nil
 }
 
-// runOnce fetches, evaluates, optionally applies, and persists one decision.
-func runOnce(ctx context.Context, cfg *Config, client *AdminClient, stateDir string, write bool, now time.Time) (Decision, error) {
+// runOnce fetches, refreshes stale samples, evaluates, optionally applies, and
+// persists one decision. refreshKeys maps account ids to the values of their
+// refresh_key_env variables.
+func runOnce(ctx context.Context, cfg *Config, client *AdminClient, refreshKeys map[int64]string, stateDir string, write bool, now time.Time) (Decision, error) {
 	prev, err := LoadState(stateDir)
 	if err != nil {
 		return Decision{}, fmt.Errorf("load state: %w", err)
@@ -96,9 +104,36 @@ func runOnce(ctx context.Context, cfg *Config, client *AdminClient, stateDir str
 	if err != nil {
 		return Decision{}, fmt.Errorf("get group: %w", err)
 	}
-	d, err := Evaluate(cfg, SnapshotsFromAPI(cfg, accounts, now), GroupRouting{Routing: group.ModelRouting, Enabled: group.ModelRoutingEnabled}, prev, now)
+	snaps := SnapshotsFromAPI(cfg, accounts, now)
+	// Abort before sending anything: a run that fails later saves no state,
+	// so a sent refresh would go unrecorded and repeat every run.
+	if err := checkLiveAccounts(cfg, snaps); err != nil {
+		return Decision{}, err
+	}
+	hasKey := map[int64]bool{}
+	for id, k := range refreshKeys {
+		hasKey[id] = k != ""
+	}
+	refreshes, warnings := planRefreshes(cfg, snaps, prev, hasKey, now)
+	if write && len(refreshes) > 0 {
+		var sendWarnings []string
+		accounts, sendWarnings = sendRefreshes(ctx, cfg, client, refreshKeys, refreshes, accounts, &prev, now)
+		warnings = append(warnings, sendWarnings...)
+		snaps = SnapshotsFromAPI(cfg, accounts, now)
+	} else if !write {
+		for i := range refreshes {
+			refreshes[i].Result = fmt.Sprintf("not sent: dry run (mode=%s)", cfg.Mode)
+		}
+	}
+	// prev now carries this run's refresh attempts; Evaluate clones it into
+	// the state that is saved.
+	d, err := Evaluate(cfg, snaps, GroupRouting{Routing: group.ModelRouting, Enabled: group.ModelRoutingEnabled}, prev, now)
 	if err != nil {
 		return Decision{}, err
+	}
+	d.Refreshes = refreshes
+	if len(warnings) > 0 {
+		d.Warnings = append(warnings, d.Warnings...)
 	}
 	if write {
 		if errs := Apply(ctx, client, &d, now); len(errs) > 0 {
@@ -124,6 +159,12 @@ func runOnce(ctx context.Context, cfg *Config, client *AdminClient, stateDir str
 // probeTimeout bounds one probe independently of the run context, because a
 // streamed completion can outlast the loopback reads and writes.
 const probeTimeout = 60 * time.Second
+
+// refreshReserve is the run time refreshes leave for the second listing and
+// Apply. Refreshes run before Apply, so without it a few slow ones could
+// expire the run context and fail every admin write, reserve releases
+// included.
+const refreshReserve = 60 * time.Second
 
 // Apply executes the decision's actions in order and collects errors. Probe
 // attempts are recorded in the state (success or failure) so the cooldown and
@@ -177,4 +218,114 @@ func Apply(ctx context.Context, c *AdminClient, d *Decision, now time.Time) []er
 		}
 	}
 	return errs
+}
+
+// sendRefreshes sends each planned refresh with its own timeout, as Apply does
+// for probes, but ends it early enough to leave refreshReserve of the run
+// context, and records every request that went out in st.Refreshes, success
+// or failure, so the cooldown follows what was actually sent. When anything
+// went out it lists the accounts again and returns that listing, so the run
+// ranks on the samples the refreshes produced; otherwise, or when the second
+// listing fails or lacks a policy account, it returns accounts unchanged.
+// Results and warnings never carry a key.
+func sendRefreshes(ctx context.Context, cfg *Config, c *AdminClient, keys map[int64]string, refreshes []Action, accounts []APIAccount, st *State, now time.Time) ([]APIAccount, []string) {
+	var warnings []string
+	delivered := map[int64]bool{}
+	sent := 0
+	for i := range refreshes {
+		r := &refreshes[i]
+		if ctx.Err() != nil {
+			// Nothing was sent; leave no record so the cooldown does not start.
+			r.Result = "skipped: " + ctx.Err().Error()
+			warnings = append(warnings, fmt.Sprintf("refresh account %d skipped: %v", r.AccountID, ctx.Err()))
+			continue
+		}
+		deadline := time.Now().Add(probeTimeout)
+		if runEnd, ok := ctx.Deadline(); ok && runEnd.Add(-refreshReserve).Before(deadline) {
+			deadline = runEnd.Add(-refreshReserve)
+		}
+		if time.Until(deadline) <= 0 {
+			r.Result = "skipped: run time left is reserved for the admin writes"
+			warnings = append(warnings, fmt.Sprintf("refresh account %d skipped: less than %s of run time left", r.AccountID, refreshReserve))
+			continue
+		}
+		rctx, cancel := context.WithDeadline(context.Background(), deadline)
+		err := c.SendRefresh(rctx, keys[r.AccountID], r.Model)
+		cancel()
+		if st.Refreshes == nil {
+			st.Refreshes = map[int64]int64{}
+		}
+		st.Refreshes[r.AccountID] = now.Unix()
+		sent++
+		if err != nil {
+			r.Result = "failed: " + err.Error()
+			warnings = append(warnings, fmt.Sprintf("refresh account %d: %v", r.AccountID, err))
+			continue
+		}
+		delivered[r.AccountID] = true
+	}
+	if sent == 0 {
+		return accounts, warnings
+	}
+	after, err := c.ListGroupAccounts(ctx, cfg.GroupID)
+	if err == nil {
+		// Evaluate rejects such a listing, and the run would then end before
+		// saving the attempts just recorded.
+		err = checkLiveAccounts(cfg, SnapshotsFromAPI(cfg, after, now))
+	}
+	if err != nil {
+		warnings = append(warnings, fmt.Sprintf("list accounts after refresh: %v; ranking on the earlier listing", err))
+		for i := range refreshes {
+			if delivered[refreshes[i].AccountID] {
+				refreshes[i].Result = "sent; sample not checked: listing the accounts again failed"
+			}
+		}
+		return accounts, warnings
+	}
+	before := map[int64]APIAccount{}
+	for _, a := range accounts {
+		before[a.ID] = a
+	}
+	sampled := map[int64]bool{}
+	for _, a := range after {
+		sampled[a.ID] = sampledAgain(before[a.ID], a)
+	}
+	wins := map[int64]Window{}
+	for _, s := range SnapshotsFromAPI(cfg, after, now) {
+		wins[s.Policy.ID] = s.Win7d
+	}
+	for i := range refreshes {
+		r := &refreshes[i]
+		if !delivered[r.AccountID] {
+			continue
+		}
+		w := wins[r.AccountID]
+		switch {
+		case !sampled[r.AccountID]:
+			r.Result = "sent; sub2api recorded no new sample"
+			warnings = append(warnings, fmt.Sprintf("refresh account %d: sub2api recorded no new sample; check that the key's group binds this account alone", r.AccountID))
+		case w.State == WindowKnown:
+			r.Result = fmt.Sprintf("sent; sampled 7d %.1f%% reset %s", w.UsedPercent, w.Reset.Format(time.RFC3339))
+		default:
+			r.Result = fmt.Sprintf("sent; new sample shows a 7d window that is %s", w.State)
+		}
+	}
+	return after, warnings
+}
+
+// sampledAgain reports whether after carries a newer passive sample than
+// before. sub2api writes passive_usage_sampled_at in whole seconds, so a sample
+// taken within the second of the previous one shows only in the 7d fields.
+func sampledAgain(before, after APIAccount) bool {
+	b := parseSampledAt(before.Extra["passive_usage_sampled_at"])
+	a := parseSampledAt(after.Extra["passive_usage_sampled_at"])
+	if !a.Equal(b) {
+		return a.After(b)
+	}
+	for _, k := range []string{"passive_usage_7d_utilization", "passive_usage_7d_reset"} {
+		if fmt.Sprint(before.Extra[k]) != fmt.Sprint(after.Extra[k]) {
+			return true
+		}
+	}
+	return false
 }

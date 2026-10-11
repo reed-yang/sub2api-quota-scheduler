@@ -269,3 +269,114 @@ func newStatefulServer(t *testing.T, rec *[]recorded, reset int64) *httptest.Ser
 		}
 	}))
 }
+
+func TestClientSendRefreshRequestAndOutcome(t *testing.T) {
+	const key = "sk-refresh-secret-1"
+	var mu sync.Mutex
+	var rec []recorded
+	var versions []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := map[string]any{}
+		if raw, _ := io.ReadAll(r.Body); len(raw) > 0 {
+			_ = json.Unmarshal(raw, &body)
+		}
+		mu.Lock()
+		rec = append(rec, recorded{r.Method, r.URL.RequestURI(), r.Header.Get("x-api-key"), body})
+		versions = append(versions, r.Header.Get("anthropic-version")+" "+r.Header.Get("Content-Type"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		// The requested model selects the outcome.
+		switch body["model"] {
+		case "ok":
+			_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"Hi"}],"stop_reason":"max_tokens","usage":{"input_tokens":8,"output_tokens":1}}`))
+		case "echo":
+			w.WriteHeader(503)
+			_, _ = fmt.Fprintf(w, `{"type":"error","error":{"type":"api_error","message":"no account for key %s"}}`, r.Header.Get("x-api-key"))
+		case "huge":
+			w.WriteHeader(502)
+			_, _ = w.Write([]byte(strings.Repeat("x", 4096)))
+		case "edge":
+			// The echoed key straddles the 512-byte cut.
+			w.WriteHeader(503)
+			_, _ = fmt.Fprintf(w, "%s%s", strings.Repeat("x", 500), r.Header.Get("x-api-key"))
+		default:
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}`))
+		}
+	}))
+	defer srv.Close()
+	c := NewAdminClient(srv.URL, "admin-test")
+	ctx := context.Background()
+	if err := c.SendRefresh(ctx, key, "ok"); err != nil {
+		t.Fatalf("successful refresh: %v", err)
+	}
+	r := rec[0]
+	msgs, _ := r.Body["messages"].([]any)
+	if r.Method != "POST" || r.Path != "/v1/messages" || r.Key != key || r.Body["model"] != "ok" || r.Body["max_tokens"] != float64(1) || len(msgs) != 1 || len(r.Body) != 3 {
+		t.Fatalf("refresh request=%+v", r)
+	}
+	if versions[0] != "2023-06-01 application/json" {
+		t.Fatalf("headers=%q", versions[0])
+	}
+	err := c.SendRefresh(ctx, key, "echo")
+	if err == nil || !strings.Contains(err.Error(), "status 503") || strings.Contains(err.Error(), key) {
+		t.Fatalf("gateway error must carry the status but not the key, got %v", err)
+	}
+	if err := c.SendRefresh(ctx, key, "edge"); err == nil || strings.Contains(err.Error(), key[:10]) {
+		t.Fatalf("a key cut by the 512-byte cap must still be redacted, got %v", err)
+	}
+	if err := c.SendRefresh(ctx, key, "huge"); err == nil || !strings.Contains(err.Error(), "status 502") || len(err.Error()) > 600 {
+		t.Fatalf("error body must be capped at 512 bytes, got len=%d", len(fmt.Sprint(err)))
+	}
+	if err := c.SendRefresh(ctx, key, "other"); err == nil || !strings.Contains(err.Error(), "not a message") {
+		t.Fatalf("2xx without a message must fail, got %v", err)
+	}
+}
+
+// newRefreshServer fakes sub2api for a refresh run: account 1 shows the 7d
+// window that ended on 2026-09-28 until a POST /v1/messages succeeds, then the
+// live window that message sampled (40% used, reset 30h after now).
+// /v1/messages answers with gatewayStatus. With dropRelay, listings after any
+// POST /v1/messages omit the relay, as if it had been unbound meanwhile.
+func newRefreshServer(t *testing.T, rec *[]recorded, now time.Time, gatewayStatus int, dropRelay bool) *httptest.Server {
+	t.Helper()
+	var mu sync.Mutex
+	sampled, posted := false, false
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := map[string]any{}
+		if raw, _ := io.ReadAll(r.Body); len(raw) > 0 {
+			_ = json.Unmarshal(raw, &body)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		*rec = append(*rec, recorded{r.Method, r.URL.RequestURI(), r.Header.Get("x-api-key"), body})
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/v1/admin/accounts":
+			util, oi, reset, at := 0.60, 0.66, time.Date(2026, 9, 28, 8, 0, 0, 0, time.UTC), time.Date(2026, 9, 25, 18, 59, 29, 0, time.UTC)
+			if sampled {
+				util, oi, reset, at = 0.40, 0.50, now.Add(30*time.Hour), now
+			}
+			relay := `,{"id":9,"name":"relay","platform":"anthropic","type":"apikey","priority":1,"status":"active","schedulable":true,"extra":{},"account_groups":[{"account_id":9,"group_id":12,"priority":2}]}`
+			if dropRelay && posted {
+				relay = ""
+			}
+			_, _ = fmt.Fprintf(w, `{"code":0,"message":"success","data":{"items":[{"id":1,"name":"Anthropic","platform":"anthropic","type":"setup-token","priority":2,"status":"active","schedulable":true,"extra":{"passive_usage_7d_utilization":%g,"passive_usage_7d_reset":%d,"passive_usage_7d_oi_utilization":%g,"passive_usage_7d_oi_reset":%d,"passive_usage_sampled_at":%q},"account_groups":[{"account_id":1,"group_id":12,"priority":3}]}%s],"total":2,"page":1,"page_size":200,"pages":1}}`, util, reset.Unix(), oi, reset.Unix(), at.Format(time.RFC3339), relay)
+		case r.Method == "GET" && r.URL.Path == "/api/v1/admin/groups/12":
+			_, _ = w.Write([]byte(`{"code":0,"message":"success","data":{"id":12,"name":"xb","model_routing":{},"model_routing_enabled":false}}`))
+		case r.Method == "POST" && r.URL.Path == "/v1/messages":
+			posted = true
+			if gatewayStatus != http.StatusOK {
+				w.WriteHeader(gatewayStatus)
+				_, _ = w.Write([]byte(`{"type":"error","error":{"type":"api_error","message":"upstream unavailable"}}`))
+				return
+			}
+			sampled = true
+			_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"Hi"}],"stop_reason":"max_tokens"}`))
+		case r.Method == "PUT" && (r.URL.Path == "/api/v1/admin/accounts/1" || r.URL.Path == "/api/v1/admin/accounts/9"):
+			_, _ = w.Write([]byte(`{"code":0,"message":"success","data":{}}`))
+		default:
+			w.WriteHeader(404)
+			_, _ = w.Write([]byte(`{"code":404,"message":"nope"}`))
+		}
+	}))
+}

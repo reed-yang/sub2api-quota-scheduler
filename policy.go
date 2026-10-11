@@ -54,16 +54,20 @@ type State struct {
 	DrainAccountID int64                 `json:"drain_account_id"`
 	DrainUntil     int64                 `json:"drain_until"`
 	Probes         map[int64]ProbeRecord `json:"probes"`
+	Refreshes      map[int64]int64       `json:"refreshes,omitempty"` // last refresh attempt per account, unix seconds
 	LastRun        string                `json:"last_run"`
 }
 
 func (s State) clone() State {
-	out := State{LastOrder: append([]int64(nil), s.LastOrder...), DisabledUntil: map[int64]int64{}, FableUntil: s.FableUntil, RoutingOwned: s.RoutingOwned, DrainAccountID: s.DrainAccountID, DrainUntil: s.DrainUntil, Probes: map[int64]ProbeRecord{}, LastRun: s.LastRun}
+	out := State{LastOrder: append([]int64(nil), s.LastOrder...), DisabledUntil: map[int64]int64{}, FableUntil: s.FableUntil, RoutingOwned: s.RoutingOwned, DrainAccountID: s.DrainAccountID, DrainUntil: s.DrainUntil, Probes: map[int64]ProbeRecord{}, Refreshes: map[int64]int64{}, LastRun: s.LastRun}
 	for k, v := range s.DisabledUntil {
 		out.DisabledUntil[k] = v
 	}
 	for k, v := range s.Probes {
 		out.Probes[k] = v
+	}
+	for k, v := range s.Refreshes {
+		out.Refreshes[k] = v
 	}
 	return out
 }
@@ -112,6 +116,7 @@ type Decision struct {
 	TargetOrder  []int64           `json:"target_order"`
 	DrainAccount int64             `json:"drain_account_id"`
 	Actions      []Action          `json:"actions"`
+	Refreshes    []Action          `json:"refreshes"` // sent before Evaluate, never by Apply
 	Warnings     []string          `json:"warnings"`
 	State        State             `json:"-"`
 }
@@ -123,18 +128,12 @@ type candidate struct {
 
 // Evaluate computes the target order and reserve actions without side effects.
 func Evaluate(cfg *Config, snaps []AccountSnapshot, group GroupRouting, prev State, now time.Time) (Decision, error) {
+	if err := checkLiveAccounts(cfg, snaps); err != nil {
+		return Decision{}, err
+	}
 	byID := map[int64]AccountSnapshot{}
 	for _, s := range snaps {
 		byID[s.Policy.ID] = s
-	}
-	for _, a := range cfg.Accounts {
-		s, ok := byID[a.ID]
-		if !ok {
-			return Decision{}, fmt.Errorf("policy account %d (%s) missing from live accounts", a.ID, a.Name)
-		}
-		if !s.InGroup {
-			return Decision{}, fmt.Errorf("policy account %d (%s) is not bound to group %d", a.ID, a.Name, cfg.GroupID)
-		}
 	}
 
 	d := Decision{Time: now.UTC(), Mode: cfg.Mode, GroupID: cfg.GroupID, State: prev.clone(), Warnings: []string{}, Actions: []Action{}}
@@ -238,6 +237,25 @@ func Evaluate(cfg *Config, snaps []AccountSnapshot, group GroupRouting, prev Sta
 	return d, nil
 }
 
+// checkLiveAccounts fails when a policy account is missing from the live
+// accounts or not bound to the policy group.
+func checkLiveAccounts(cfg *Config, snaps []AccountSnapshot) error {
+	byID := map[int64]AccountSnapshot{}
+	for _, s := range snaps {
+		byID[s.Policy.ID] = s
+	}
+	for _, a := range cfg.Accounts {
+		s, ok := byID[a.ID]
+		if !ok {
+			return fmt.Errorf("policy account %d (%s) missing from live accounts", a.ID, a.Name)
+		}
+		if !s.InGroup {
+			return fmt.Errorf("policy account %d (%s) is not bound to group %d", a.ID, a.Name, cfg.GroupID)
+		}
+	}
+	return nil
+}
+
 // applyProbeEstimates overlays the window a delivered probe is expected to
 // have started, for as long as sub2api still shows the same ended window (or
 // none at all) that was seen at probe time. Any newer sample, whether a live
@@ -251,7 +269,7 @@ func applyProbeEstimates(cfg *Config, byID map[int64]AccountSnapshot, d *Decisio
 	}
 	for _, a := range cfg.Accounts {
 		rec, ok := d.State.Probes[a.ID]
-		if a.Kind != "subscription" || a.ProbeExempt || !ok || !rec.OK {
+		if a.Kind != "subscription" || a.skipsProbes() || !ok || !rec.OK {
 			continue
 		}
 		s := byID[a.ID]
@@ -287,7 +305,7 @@ func planProbes(cfg *Config, d *Decision, byID map[int64]AccountSnapshot, downgr
 			d.Warnings = append(d.Warnings, fmt.Sprintf("probe cap of %d per run reached; remaining idle accounts wait for the next run", maxProbesPerRun))
 			return
 		}
-		if a.Kind != "subscription" || a.ProbeExempt {
+		if a.Kind != "subscription" || a.skipsProbes() {
 			continue
 		}
 		// A window this run discarded is a broken external sync, not an idle
@@ -313,6 +331,63 @@ func planProbes(cfg *Config, d *Decision, byID map[int64]AccountSnapshot, downgr
 		d.Actions = append(d.Actions, Action{Type: "probe", AccountID: a.ID, Model: cfg.ProbeModel, Reason: reason})
 		planned++
 	}
+}
+
+// refreshCooldown spaces refresh attempts on one account. A delivered refresh
+// resamples the window at once, so retrying sooner would only repeat a
+// failure.
+const refreshCooldown = time.Hour
+
+// maxRefreshesPerRun bounds refreshes per run for the same reason as probes.
+const maxRefreshesPerRun = maxProbesPerRun
+
+// planRefreshes returns one refresh for each account with refresh_key_env
+// whose 7d window has no deadline (ended, or never sampled), at most
+// maxRefreshesPerRun per run. Such an account is also used outside sub2api, so
+// its real window keeps running and resetting unseen, and only a gateway
+// response through it makes sub2api sample the window again. hasKey reports
+// which accounts have a non-empty key. Planning has no side effects; the
+// caller sends the refreshes before evaluating.
+func planRefreshes(cfg *Config, snaps []AccountSnapshot, prev State, hasKey map[int64]bool, now time.Time) ([]Action, []string) {
+	byID := map[int64]AccountSnapshot{}
+	for _, s := range snaps {
+		byID[s.Policy.ID] = s
+	}
+	refreshes := []Action{}
+	var warnings []string
+	dropped := 0
+	for _, a := range cfg.Accounts {
+		if a.RefreshKeyEnv == "" {
+			continue
+		}
+		if !hasKey[a.ID] {
+			warnings = append(warnings, fmt.Sprintf("account %d (%s): %s is empty; its 7d sample cannot be refreshed", a.ID, a.Name, a.RefreshKeyEnv))
+			continue
+		}
+		s, ok := byID[a.ID]
+		if !ok || a.Kind != "subscription" || s.Status != "active" || !s.Schedulable {
+			continue
+		}
+		if s.Win7d.State != WindowIdle && s.Win7d.State != WindowUnknown {
+			continue
+		}
+		if at, ok := prev.Refreshes[a.ID]; ok && now.Sub(time.Unix(at, 0)) < refreshCooldown {
+			continue
+		}
+		if len(refreshes) >= maxRefreshesPerRun {
+			dropped++
+			continue
+		}
+		reason := "no 7d sample on record; sending one message so sub2api samples the live window"
+		if s.Win7d.State == WindowIdle {
+			reason = fmt.Sprintf("7d window ended %s with no sample since; sending one message so sub2api samples the live window", s.Win7d.Reset.Format(time.RFC3339))
+		}
+		refreshes = append(refreshes, Action{Type: "refresh", AccountID: a.ID, Model: cfg.ProbeModel, Reason: reason})
+	}
+	if dropped > 0 {
+		warnings = append(warnings, fmt.Sprintf("refresh cap of %d per run reached; %d more account(s) wait for the next run", maxRefreshesPerRun, dropped))
+	}
+	return refreshes, warnings
 }
 
 // staleWindow reports why an account's 7d sample is too old to rank on, or ""

@@ -60,3 +60,31 @@ func TestLoadStateFrom020FileInitialisesProbes(t *testing.T) {
 		t.Fatalf("probe record not round-tripped: %+v", again)
 	}
 }
+
+func TestLoadStateWithoutRefreshesInitialisesThem(t *testing.T) {
+	dir := t.TempDir()
+	old := `{"last_order":[9,1],"disabled_until":{},"fable_until":0,"routing_owned":false,"drain_account_id":0,"drain_until":0,"probes":{},"last_run":"2026-10-11T08:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(dir, stateFile), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := LoadState(dir)
+	if err != nil || s.Refreshes == nil || len(s.LastOrder) != 2 {
+		t.Fatalf("state=%+v err=%v", s, err)
+	}
+	s.Refreshes[1] = 1760169600
+	if err := SaveState(dir, s); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := LoadState(dir)
+	if again.Refreshes[1] != 1760169600 {
+		t.Fatalf("refresh record not round-tripped: %+v", again)
+	}
+	c := again.clone()
+	if c.Refreshes[1] != 1760169600 {
+		t.Fatalf("clone must copy refreshes: %+v", c)
+	}
+	c.Refreshes[1] = 0
+	if again.Refreshes[1] != 1760169600 {
+		t.Fatal("clone must not share the refreshes map")
+	}
+}

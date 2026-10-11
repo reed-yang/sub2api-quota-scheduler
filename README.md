@@ -150,6 +150,30 @@ Every run (default: every five minutes):
    `probe_cooldown_hours`, failures are recorded and retried after the
    cooldown, and a run sends at most three probes, each with its own 60 s
    timeout. Probes run last and never change the current run's order.
+
+   **Refresh accounts used outside sub2api** (per account, `refresh_key_env`,
+   independent of `restart_idle_windows`): a `setup-token` subscription its
+   owner also uses directly keeps a window that runs and resets unseen.
+   sub2api samples such an account only from gateway responses, and the test
+   endpoint does not sample, so once the recorded reset passes the account
+   reads as `idle`, ranks last, gets no traffic, and never gets a new sample.
+   For an account with `refresh_key_env`, right after the fetch, an `idle` or
+   never-sampled window on an active, schedulable account gets one
+   `max_tokens: 1` message with `probe_model` through `POST /v1/messages`,
+   sent with the API key in that environment variable; the scheduler then
+   lists the accounts again and ranks on the fresh sample in the same run.
+   Attempts are spaced by one hour, at most three per run, each with its own
+   60 s timeout; failures are warnings and retry after the hour; `plan` and
+   `shadow` never send. The decision lists them under `refreshes`, apart from
+   `actions`. Such an account is never probed and never gets an estimated
+   window, since the estimate assumes nobody else uses the account.
+   One-time setup in sub2api: create a group that binds only this account and
+   is not restricted to Claude Code clients, create an API key for that group,
+   and add it to `/etc/sub2api-quota-scheduler/env` under the configured name
+   (for example `SUB2API_QUOTA_SCHEDULER_REFRESH_KEY_1=sk-...`). The group
+   must be dedicated: sub2api picks an account inside a group by global
+   priority, so a key for a shared group reaches whichever account ranks
+   first.
 8. **Log** one JSON decision line to stdout and `decisions.jsonl`, and persist
    a small state file.
 
@@ -271,7 +295,7 @@ See [`deploy/config.example.json`](deploy/config.example.json).
 | `restart_idle_windows` | `false` | probe idle subscriptions so Anthropic starts their next 7-day window |
 | `probe_model` | `claude-haiku-4-5-20251001` | model used for the one-message probe |
 | `probe_cooldown_hours` | `6` | minimum gap between probe attempts on one account |
-| `accounts[]` | required | ordered list; each has `id`, `name`, `kind` (`relay` or `subscription`), optional `ceiling_percent`, `fable_ceiling_percent`, `enforce_ceiling`, `drain_exempt`, `probe_exempt`, `window_max_age_hours` |
+| `accounts[]` | required | ordered list; each has `id`, `name`, `kind` (`relay` or `subscription`), optional `ceiling_percent`, `fable_ceiling_percent`, `enforce_ceiling`, `drain_exempt`, `probe_exempt`, `window_max_age_hours`, `refresh_key_env` (subscriptions only: environment variable holding an API key whose group binds only this account, used to refresh its 7d sample; see step 7) |
 
 `relay` accounts (API-key relays with no visible quota) always stay in the
 base order. Only the listed accounts are ever read for policy or written. A
@@ -366,11 +390,16 @@ state directory and reused until it expires.
   account's rate-limit bookkeeping; an upstream 403 makes sub2api set the
   account's status to `error`, which removes it from scheduling everywhere,
   and the scheduler will neither probe nor re-enable it afterwards.
+- With `refresh_key_env`, apply mode only: `POST /v1/messages` carrying
+  `model`, `max_tokens: 1`, and one "hi" message, sent with that account's
+  own API key, at most once an hour per account and three per run, only while
+  sub2api's last sample shows the window ended (or none). This is one real
+  message through the account's dedicated group.
 - Any fetch failure or missing account aborts the run before any write.
 - All writes go through the audited admin API; nothing touches PostgreSQL or
   Redis directly.
-- The admin key is read from the environment and never logged. See
-  [SECURITY.md](SECURITY.md).
+- The admin key and refresh keys are read from the environment and never
+  logged. See [SECURITY.md](SECURITY.md).
 
 ## Compatibility
 

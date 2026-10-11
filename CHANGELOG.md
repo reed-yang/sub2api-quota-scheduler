@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Per-account `refresh_key_env`: the environment variable holding a sub2api
+  API key whose group binds that account alone. When such an account is
+  active and schedulable and its 7d window has ended or was never sampled,
+  apply mode sends one `max_tokens: 1` message with `probe_model` to
+  `POST /v1/messages` with that key before evaluating, lists the accounts
+  again, and ranks on the fresh sample in the same run. Attempts are spaced
+  by one hour and capped at three per run; failures are warnings; `plan` and
+  `shadow` never send. The decision log lists them under `refreshes`, and the
+  state file keeps the last attempt per account. These accounts are never
+  probed through the test endpoint and never get an estimated window.
+
+### Fixed
+
+- A `setup-token` subscription also used outside sub2api, such as the
+  operator's own, could stay `idle` behind the base order indefinitely. Once
+  its recorded reset passed it had no deadline, ranked last, got no traffic,
+  and so never got the sample that would show its live window: sub2api
+  samples these accounts only from gateway responses, and the test endpoint
+  the probe uses does not sample. With `refresh_key_env` set, the scheduler
+  now produces that sample itself.
+
 ## [0.4.2] - 2026-09-09
 
 ### Added

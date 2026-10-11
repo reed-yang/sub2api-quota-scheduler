@@ -28,6 +28,18 @@ type AccountPolicy struct {
 	// stalled sync degrades to no data instead of to numbers that stopped
 	// moving.
 	WindowMaxAgeHours float64 `json:"window_max_age_hours,omitempty"`
+	// RefreshKeyEnv names the environment variable holding a sub2api API key
+	// whose group binds this account alone, used to refresh the account's 7d
+	// sample through the gateway. Such an account is never probed and never
+	// gets an estimated window.
+	RefreshKeyEnv string `json:"refresh_key_env,omitempty"`
+}
+
+// skipsProbes reports whether idle-window probes and their estimated windows
+// are off for the account. A refreshed account is also used outside sub2api,
+// and the estimate assumes nobody else uses the account.
+func (a AccountPolicy) skipsProbes() bool {
+	return a.ProbeExempt || a.RefreshKeyEnv != ""
 }
 
 // Config is the on-disk scheduler configuration.
@@ -132,6 +144,7 @@ func (c *Config) validate() error {
 		return errors.New("probe_cooldown_hours must not be negative")
 	}
 	seen := map[int64]bool{}
+	refreshEnv := map[string]int64{}
 	for _, a := range c.Accounts {
 		if a.ID <= 0 || a.Name == "" {
 			return fmt.Errorf("account %+v needs id and name", a)
@@ -146,6 +159,17 @@ func (c *Config) validate() error {
 			return fmt.Errorf("duplicate account id %d", a.ID)
 		}
 		seen[a.ID] = true
+		if a.RefreshKeyEnv != "" {
+			if a.Kind != "subscription" {
+				return fmt.Errorf("account %d refresh_key_env requires kind subscription", a.ID)
+			}
+			// A shared key means a shared group, where sub2api picks by global
+			// priority and cannot pin one account.
+			if other, dup := refreshEnv[a.RefreshKeyEnv]; dup {
+				return fmt.Errorf("accounts %d and %d share refresh_key_env %s; each needs a key whose group binds it alone", other, a.ID, a.RefreshKeyEnv)
+			}
+			refreshEnv[a.RefreshKeyEnv] = a.ID
+		}
 	}
 	return nil
 }

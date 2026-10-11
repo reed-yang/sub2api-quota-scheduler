@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -78,5 +79,20 @@ func TestLoadConfigProbeDefaultsAndValidation(t *testing.T) {
 	}
 	if _, err := LoadConfig(writeTemp(t, `{"group_id":12,"probe_cooldown_hours":-1,"accounts":[{"id":1,"name":"a","kind":"subscription"}]}`)); err == nil {
 		t.Fatal("negative probe_cooldown_hours must fail")
+	}
+}
+
+func TestLoadConfigRefreshKeyEnvValidation(t *testing.T) {
+	cfg, err := LoadConfig(writeTemp(t, `{"group_id":12,"accounts":[{"id":1,"name":"a","kind":"subscription","refresh_key_env":"REFRESH_KEY_1"},{"id":2,"name":"b","kind":"subscription","refresh_key_env":"REFRESH_KEY_2"},{"id":3,"name":"c","kind":"subscription"}]}`))
+	if err != nil || cfg.Accounts[0].RefreshKeyEnv != "REFRESH_KEY_1" || cfg.Accounts[2].RefreshKeyEnv != "" {
+		t.Fatalf("cfg=%+v err=%v", cfg, err)
+	}
+	for name, body := range map[string]string{
+		"relay":     `{"group_id":12,"accounts":[{"id":9,"name":"relay","kind":"relay","refresh_key_env":"REFRESH_KEY_9"}]}`,
+		"duplicate": `{"group_id":12,"accounts":[{"id":1,"name":"a","kind":"subscription","refresh_key_env":"REFRESH_KEY"},{"id":2,"name":"b","kind":"subscription","refresh_key_env":"REFRESH_KEY"}]}`,
+	} {
+		if _, err := LoadConfig(writeTemp(t, body)); err == nil || !strings.Contains(err.Error(), "refresh_key_env") {
+			t.Fatalf("%s: expected a refresh_key_env error, got %v", name, err)
+		}
 	}
 }

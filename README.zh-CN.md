@@ -53,6 +53,8 @@ sub2api v0.2.0 自己回答不了这个问题：
 
 除保留和抢流之外都是"软"的：只影响**新**会话落在哪里。已有会话由 sub2api 的粘性机制留在原账号，sub2api 自己的限流和阈值逻辑照常生效。
 
+调度器不另存一份优先级：排序结果直接写进每个配置账号的全局 `priority` 字段，也就是 sub2api 后台账号列表里"优先级"那一列，同时也是 sub2api 给新会话选账号时用的值。所以后台看到的配置账号优先级就是调度器最新一轮的排序，它会按周变化：重置前进入紧急池时被提前，重置后回到基础顺序。手动修改配置账号的优先级会在下一轮被改回；不在 `accounts[]` 里的账号永远不会被改动。每次修改都以 `set_priority` 动作连同 `reason` 记在 `decisions.jsonl` 里，旁边是完整的 `target_order`；`state.json` 的 `last_order` 保存上一轮的顺序。
+
 ### Opus 子 agent 与粘性
 
 更换模型不等于更换粘性会话。sub2api 从 `metadata.user_id` 提取 session ID，按分组和 session 绑定账号，不按模型或子 agent ID 隔离。Opus 子 agent 如果与 Fable 主 agent 使用同一个 session ID，原账号仍可用时粘性优先于 priority；独立的新 session 才会按优先级等规则重新选择。

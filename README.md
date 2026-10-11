@@ -181,6 +181,18 @@ Everything except the reserve and drain mode is soft: it only changes where
 **new** sessions land. sub2api's sticky-session logic keeps existing sessions on their account,
 and its own rate-limit and threshold handling still applies on top.
 
+The ranking has no separate home: the scheduler writes it into each
+configured account's global `priority` field, the same field the sub2api
+admin UI shows in its account list and that sub2api uses to pick an account
+for a new session. What the UI shows for a configured account is therefore
+the scheduler's latest ranking, and it moves week to week as the account
+enters the urgent tier before a reset and returns to the base order after
+one. A manual edit to a configured account's priority is overwritten on the
+next run; accounts not listed in `accounts[]` are never touched. Each change
+is logged as a `set_priority` action with its `reason` in `decisions.jsonl`,
+next to the full `target_order`; `state.json` keeps the previous run's order
+as `last_order`.
+
 ### Opus subagents and sticky sessions
 
 Changing models does not necessarily create a new sticky session. sub2api

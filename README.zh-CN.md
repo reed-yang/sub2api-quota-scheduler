@@ -84,7 +84,7 @@ sub2api v0.2.0 自己回答不了这个问题：
 
 ## 配置项
 
-见 [`deploy/config.example.json`](deploy/config.example.json)。各键含义与英文 README 的配置表一致：`base_url`、`admin_key_env`、`mode`、`group_id`、`lookahead_hours`、`min_urgent_headroom_percent`、`hysteresis_ratio`、`default_ceiling_percent`、`default_fable_ceiling_percent`、`fable_model_pattern`、`drain_hours`（默认 0 关闭）、`drain_model_pattern`、`restart_idle_windows`（默认关闭）、`probe_model`、`probe_cooldown_hours`（默认 6）、`accounts[]`（账号可加 `drain_exempt`、`probe_exempt`、`window_max_age_hours`，以及仅限订阅账号的 `refresh_key_env`：存放一个 API key 的环境变量名，该 key 所属分组只绑定这个账号，用来刷新它的 7 天采样，见第 7 步）。`kind` 为 `relay` 的账号（看不到内部额度的 API key 中转）永远只按基础顺序排；由 relay-sync 喂窗口的中转账号是例外，它按 `subscription` 声明并设 `window_max_age_hours`。
+见 [`deploy/config.example.json`](deploy/config.example.json)。各键含义与英文 README 的配置表一致：`base_url`、`admin_key_env`、`mode`、`group_id`、`lookahead_hours`、`min_urgent_headroom_percent`、`hysteresis_ratio`、`default_ceiling_percent`、`default_fable_ceiling_percent`、`fable_model_pattern`、`drain_hours`（默认 0 关闭）、`drain_model_pattern`、`restart_idle_windows`（默认关闭）、`probe_model`、`probe_cooldown_hours`（默认 6）、`accounts[]`（账号可加 `drain_exempt`、`probe_exempt`、`window_max_age_hours`，以及仅限订阅账号的 `refresh_key_env`：存放一个 API key 的环境变量名，该 key 所属分组只绑定这个账号，用来刷新它的 7 天采样，见第 7 步）、`export`（可选，T3 Code 用量导出，见下文）。`kind` 为 `relay` 的账号（看不到内部额度的 API key 中转）永远只按基础顺序排；由 relay-sync 喂窗口的中转账号是例外，它按 `subscription` 声明并设 `window_max_age_hours`。
 
 ## relay-sync
 
@@ -102,14 +102,35 @@ sub2api-quota-scheduler relay-sync --config /etc/sub2api-quota-scheduler/relay-s
 
 上游密码是别人网关的真实凭据：放在 `/etc/sub2api-quota-scheduler/relay-sync.env`（0600），它只用来换 token，token 以 0600 缓存在 state 目录里复用到过期。
 
+## T3 Code 用量导出
+
+[T3 Code](https://github.com/pingdotgg/t3code) 可以从 HTTP 用量源显示额度条：一个以 JSON 返回各账号额度窗口的 URL。配置了 `export` 块后，每次成功的 `run`（shadow 或 apply 都算，`plan` 从不写）还会为你列出的账号写出这份文档，Claude 和 OpenAI 账号都可以，于是 T3 Code 或脚本能读到每个订阅的周窗口。
+
+```json
+"export": {
+  "path": "usage.json",
+  "accounts": [
+    { "id": 8, "label": "team-plan", "provider_instance_id": "claudeAgent" },
+    { "id": 3, "label": "gpt-pro", "provider_instance_id": "codex" }
+  ]
+}
+```
+
+`path` 不是绝对路径时相对于 state 目录。systemd unit 只能写自己的 state 目录，所以保持相对路径，再从那里发布出去，例如用一条以 root 运行的 `ExecStartPost=` 把它复制成 Web 服务器提供的目录里的一个临时文件，再 rename 覆盖对外的文件，这样读取方不会读到复制了一半的文件。复制时保留文件的修改时间（例如 `cp --preserve=timestamps`）：导出失败的一轮仍然成功退出，`ExecStartPost=` 照样运行，普通复制会让上一轮的数据看起来是新的。文件还不存在时跳过复制：`ExecStartPost=` 失败会让本来成功的一轮被标记为失败。指向调度器自己的 `state.json`、`state.json.tmp` 或 `decisions.jsonl` 的路径，无论 state 目录怎么写，都会作为导出错误被拒绝。`accounts[]` 每项是 sub2api 账号 `id`、要显示的 `label`，以及可选的 T3 Code `provider_instance_id`；它们与策略用的 `accounts[]` 和 `group_id` 无关：导出会跨分组列出所有 sub2api 账号，再从中挑出这些。
+
+每个账号写成 `sub2api-<id>`，带一个窗口 `{"id": "7d", "kind": "weekly", "label": "7-day", "usedPercent", "resetsAt"}`。Anthropic 账号取 `passive_usage_7d_utilization` × 100 和 `passive_usage_7d_reset`，OpenAI 账号取 `codex_7d_used_percent` 和 `codex_7d_reset_at`。`usedPercent` 限制在 0–100 之间但不取整，`resetsAt` 是 UTC 的 RFC 3339 时间，重置时间带小数秒时保留小数秒，这样读取方的阈值比较的就是 sub2api 存的原值。账号不是状态正常且可调度、缺任一个值、列出账号时重置时间已过、或在 sub2api 里不存在时，写成 `"windows": []`，读取方看到的是没有数据，而不是用了 0%。文件里不会出现 sub2api 的账号名（可能是邮箱），只有你配的 label；文件不含密钥，但会暴露你的用量，只在私有网络里提供。输出示例见英文 README。
+
+文件在成功的一轮之后原子替换（同目录临时文件、0644、rename）。失败的一轮（例如某个策略账号在 sub2api 里不存在）保留上一份文件，从文件的时间就能看出数据已经停止更新。列出账号或写文件失败时，这一轮向 stderr 打印 `export: <error>` 并保留上一份文件，决策、写入和退出码都与没有配置导出时相同。某一页缺少条目或页数、或与页数矛盾时，整个列表失败而不是就此结束，所以这样的列表永远不会替换文件。各页是分开的请求，不是同一时刻的快照：读取期间在页之间移动的账号可能被漏掉，这一轮的文件就把它写成 `"windows": []`。列表失败只报页码、HTTP 状态码和 sub2api 的错误码，或超时之类的错误类别，从不带 sub2api 的错误信息，因为它可能包含账号名。
+
 ## 安全边界
 
 - 读：`GET /api/v1/admin/accounts?group=<id>`、`GET /api/v1/admin/groups/<id>`。
+- 配置了 `export` 时：不带分组过滤的 `GET /api/v1/admin/accounts?page=<n>&page_size=100`，逐页读完。只用到 id、platform、status、可调度标志和 `extra` 里的 7d 字段；响应里的 credentials 从不解码。
 - `relay-sync` 另外读本地 `GET /api/v1/admin/accounts/<id>`，以及上游的 `POST /api/v1/auth/login` 和 `GET /api/v1/admin/accounts`；唯一的写是 `POST /api/v1/admin/accounts/bulk-update`，只带一个账号 id 和三个 `passive_usage_*` 键（合并而非替换 `extra`），写完回读确认，没落上就失败。它不写上游，不跟随 HTTP 重定向（否则登录请求体会被重放到别的主机），报错只带状态码、不带可能回显凭据的响应体。
 - 写（仅 apply）：`PUT /api/v1/admin/accounts/<id>` 只带 `priority`；`POST /api/v1/admin/accounts/<id>/schedulable`；`PUT /api/v1/admin/groups/<id>` 只带 `model_routing` 与 `model_routing_enabled`。绝不发送 `extra`、`credentials`、`group_ids`、`status`。
 - 开启 `restart_idle_windows` 后：`POST /api/v1/admin/accounts/<id>/test` 只带 `model_id`，每个账号每个冷却期最多一次、每轮最多三次，且只针对上次采样显示已经结束的窗口（或完全没有采样的账号）。这会通过该账号真实发送一条消息（几百 token）。sub2api 侧的副作用：测试成功会清掉该账号的限流记录；上游返回 403 时 sub2api 会把账号状态置为 `error`，从所有调度中移除，调度器之后既不会再探测也不会恢复它。
 - 配置了 `refresh_key_env` 时（仅 apply）：`POST /v1/messages` 只带 `model`、`max_tokens: 1` 和一条 "hi" 消息，使用该账号自己的 API key，每个账号每小时最多一次、每轮最多三次，且只在 sub2api 上次采样显示窗口已经结束（或完全没有采样）时发送。这会通过该账号的专用分组真实发送一条消息。
-- 任何读取失败或账号缺失都会在写入前中止。
+- 一轮开始时读取分组或其账号失败、或账号缺失，都会在写入前中止。导出的账号列表在这一轮的写入之后才读取，导出失败不会撤销这些写入。
 - admin key 和刷新用的 key 只从环境变量读取，不会出现在任何日志里。详见 [SECURITY.md](SECURITY.md)。
 
 ## 局限

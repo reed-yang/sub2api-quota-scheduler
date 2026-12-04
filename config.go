@@ -66,6 +66,9 @@ type Config struct {
 	ProbeModel         string          `json:"probe_model"`
 	ProbeCooldownHours float64         `json:"probe_cooldown_hours"`
 	Accounts           []AccountPolicy `json:"accounts"`
+	// Export, when set, makes each run also write a T3 Code usage export of
+	// the listed accounts. It is independent of Accounts and of the group.
+	Export *ExportConfig `json:"export"`
 }
 
 // LoadConfig reads, defaults, and validates a config file.
@@ -170,6 +173,32 @@ func (c *Config) validate() error {
 			}
 			refreshEnv[a.RefreshKeyEnv] = a.ID
 		}
+	}
+	if c.Export != nil {
+		return c.Export.validate()
+	}
+	return nil
+}
+
+func (e *ExportConfig) validate() error {
+	if e.Path == "" {
+		return errors.New("export path must not be empty")
+	}
+	if len(e.Accounts) == 0 {
+		return errors.New("export accounts must not be empty")
+	}
+	seen := map[int64]bool{}
+	for _, a := range e.Accounts {
+		if a.ID <= 0 {
+			return fmt.Errorf("export account id must be positive, got %d", a.ID)
+		}
+		if a.Label == "" {
+			return fmt.Errorf("export account %d needs a label", a.ID)
+		}
+		if seen[a.ID] {
+			return fmt.Errorf("duplicate export account id %d", a.ID)
+		}
+		seen[a.ID] = true
 	}
 	return nil
 }

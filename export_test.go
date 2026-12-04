@@ -1,0 +1,363 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+)
+
+var exportNow = time.Date(2026, 12, 4, 5, 0, 0, 0, time.UTC)
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestBuildUsageExportAnthropicAndOpenAI(t *testing.T) {
+	accounts := []APIAccount{
+		{ID: 8, Name: "Team", Platform: "anthropic", Status: "active", Schedulable: true, Extra: map[string]any{
+			"passive_usage_7d_utilization": 0.09, "passive_usage_7d_reset": float64(1796446800)}},
+		{ID: 3, Name: "Taco", Platform: "openai", Status: "active", Schedulable: true, Extra: map[string]any{
+			"codex_7d_used_percent": float64(35), "codex_7d_reset_at": "2026-12-10T15:43:34+08:00"}},
+	}
+	cfg := ExportConfig{Path: "usage.json", Accounts: []ExportAccount{
+		{ID: 8, Label: "my-team", ProviderInstanceID: "claude_xb"},
+		{ID: 3, Label: "taco-lab", ProviderInstanceID: "codex_sub2api"},
+	}}
+	got := mustJSON(t, BuildUsageExport(accounts, cfg, exportNow))
+	want := `{"version":1,"accounts":[` +
+		`{"id":"sub2api-8","label":"my-team","providerInstanceId":"claude_xb","windows":[{"id":"7d","kind":"weekly","label":"7-day","usedPercent":9,"resetsAt":"2026-12-05T05:00:00Z"}]},` +
+		`{"id":"sub2api-3","label":"taco-lab","providerInstanceId":"codex_sub2api","windows":[{"id":"7d","kind":"weekly","label":"7-day","usedPercent":35,"resetsAt":"2026-12-10T07:43:34Z"}]}]}`
+	if got != want {
+		t.Fatalf("export\n got %s\nwant %s", got, want)
+	}
+}
+
+// Account 4 in production is in error status with a past reset; a consumer
+// must see no window rather than a window at 0%.
+func TestBuildUsageExportEmptyWindows(t *testing.T) {
+	future := float64(exportNow.Add(48 * time.Hour).Unix())
+	past := float64(exportNow.Add(-48 * time.Hour).Unix())
+	accounts := []APIAccount{
+		{ID: 4, Platform: "anthropic", Status: "error", Schedulable: true, Extra: map[string]any{
+			"passive_usage_7d_utilization": 0.5, "passive_usage_7d_reset": past}},
+		{ID: 11, Platform: "anthropic", Status: "active", Schedulable: false, Extra: map[string]any{
+			"passive_usage_7d_utilization": 0.5, "passive_usage_7d_reset": future}},
+		{ID: 1, Platform: "anthropic", Status: "active", Schedulable: true, Extra: map[string]any{
+			"passive_usage_7d_utilization": 0.5, "passive_usage_7d_reset": past}},
+		{ID: 2, Platform: "openai", Status: "active", Schedulable: true, Extra: map[string]any{}},
+		{ID: 3, Platform: "openai", Status: "active", Schedulable: true, Extra: map[string]any{
+			"codex_7d_used_percent": float64(10), "codex_7d_reset_at": "not a time"}},
+		{ID: 8, Platform: "anthropic", Status: "active", Schedulable: true, Extra: map[string]any{
+			"passive_usage_7d_utilization": 0.5}},
+	}
+	cfg := ExportConfig{Path: "usage.json", Accounts: []ExportAccount{
+		{ID: 4, Label: "xb-claude", ProviderInstanceID: "claude_xb"},
+		{ID: 11, Label: "ying", ProviderInstanceID: "claude_xb"},
+		{ID: 1, Label: "my-sub", ProviderInstanceID: "claude_xb"},
+		{ID: 2, Label: "gpt-2", ProviderInstanceID: "codex_sub2api"},
+		{ID: 3, Label: "taco-lab", ProviderInstanceID: "codex_sub2api"},
+		{ID: 8, Label: "my-team", ProviderInstanceID: "claude_xb"},
+		{ID: 14, Label: "my-academic-gpt", ProviderInstanceID: "codex_sub2api"},
+	}}
+	e := BuildUsageExport(accounts, cfg, exportNow)
+	if len(e.Accounts) != len(cfg.Accounts) {
+		t.Fatalf("got %d accounts, want %d: %+v", len(e.Accounts), len(cfg.Accounts), e.Accounts)
+	}
+	for i, a := range e.Accounts {
+		if want := fmt.Sprintf("sub2api-%d", cfg.Accounts[i].ID); a.ID != want || a.Label != cfg.Accounts[i].Label {
+			t.Fatalf("account %d is %s/%s, want %s/%s (config order)", i, a.ID, a.Label, want, cfg.Accounts[i].Label)
+		}
+		if a.Windows == nil || len(a.Windows) != 0 {
+			t.Fatalf("%s: windows %+v, want an empty list", a.ID, a.Windows)
+		}
+	}
+	if raw := mustJSON(t, e); strings.Contains(raw, "null") || strings.Count(raw, `"windows":[]`) != len(cfg.Accounts) {
+		t.Fatalf("every account must serialize windows as []: %s", raw)
+	}
+}
+
+func TestBuildUsageExportClampsUsedPercent(t *testing.T) {
+	reset := exportNow.Add(24 * time.Hour)
+	accounts := []APIAccount{
+		{ID: 1, Platform: "anthropic", Status: "active", Schedulable: true, Extra: map[string]any{
+			"passive_usage_7d_utilization": 1.07, "passive_usage_7d_reset": float64(reset.Unix())}},
+		{ID: 2, Platform: "openai", Status: "active", Schedulable: true, Extra: map[string]any{
+			"codex_7d_used_percent": float64(-3), "codex_7d_reset_at": reset.Format(time.RFC3339)}},
+	}
+	cfg := ExportConfig{Path: "usage.json", Accounts: []ExportAccount{{ID: 1, Label: "a"}, {ID: 2, Label: "b"}}}
+	e := BuildUsageExport(accounts, cfg, exportNow)
+	if got := e.Accounts[0].Windows[0].UsedPercent; got != 100 {
+		t.Fatalf("utilization 1.07 gave %v, want 100", got)
+	}
+	if got := e.Accounts[1].Windows[0].UsedPercent; got != 0 {
+		t.Fatalf("used -3 gave %v, want 0", got)
+	}
+}
+
+func TestBuildUsageExportNeverUsesAccountName(t *testing.T) {
+	accounts := []APIAccount{{ID: 2, Name: "someone@example.com", Platform: "openai", Status: "active", Schedulable: true, Extra: map[string]any{
+		"codex_7d_used_percent": float64(12), "codex_7d_reset_at": exportNow.Add(time.Hour).Format(time.RFC3339)}}}
+	cfg := ExportConfig{Path: "usage.json", Accounts: []ExportAccount{{ID: 2, Label: "gpt-2", ProviderInstanceID: "codex_sub2api"}}}
+	raw := mustJSON(t, BuildUsageExport(accounts, cfg, exportNow))
+	if strings.Contains(raw, "someone") || strings.Contains(raw, "example.com") {
+		t.Fatalf("export carries the sub2api account name: %s", raw)
+	}
+	if !strings.Contains(raw, `"label":"gpt-2"`) {
+		t.Fatalf("export lacks the configured label: %s", raw)
+	}
+}
+
+func TestListAllAccountsPaginates(t *testing.T) {
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/admin/accounts" || r.Header.Get("x-api-key") != "admin-test" {
+			w.WriteHeader(404)
+			_, _ = w.Write([]byte(`{"code":404,"message":"nope"}`))
+			return
+		}
+		queries = append(queries, r.URL.RawQuery)
+		switch r.URL.Query().Get("page") {
+		case "1":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"id":1},{"id":2}],"total":3,"page":1,"page_size":100,"pages":2}}`))
+		case "2":
+			// An account moved between pages shows up twice.
+			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"id":2},{"id":3}],"total":3,"page":2,"page_size":100,"pages":2}}`))
+		default:
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"code":400,"message":"bad page"}`))
+		}
+	}))
+	defer srv.Close()
+	accts, err := NewAdminClient(srv.URL, "admin-test").ListAllAccounts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for _, a := range accts {
+		ids = append(ids, a.ID)
+	}
+	if fmt.Sprint(ids) != "[1 2 3]" {
+		t.Fatalf("ids %v, want [1 2 3] with the duplicate dropped", ids)
+	}
+	if fmt.Sprint(queries) != "[page=1&page_size=100 page=2&page_size=100]" {
+		t.Fatalf("queries %v, want two pages without a group filter", queries)
+	}
+}
+
+func exportRunConfig(path string) *Config {
+	cfg := testConfig()
+	cfg.Accounts = append(cfg.Accounts[4:], AccountPolicy{ID: 9, Name: "relay", Kind: "relay"})
+	cfg.Mode = "shadow"
+	cfg.Export = &ExportConfig{Path: path, Accounts: []ExportAccount{
+		{ID: 1, Label: "my-sub", ProviderInstanceID: "claude_xb"},
+		{ID: 14, Label: "my-academic-gpt", ProviderInstanceID: "codex_sub2api"},
+	}}
+	return cfg
+}
+
+func unscopedListings(rec []recorded) int {
+	n := 0
+	for _, r := range rec {
+		if r.Method == "GET" && strings.HasPrefix(r.Path, "/api/v1/admin/accounts?") && !strings.Contains(r.Path, "group=") {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRunWritesExport(t *testing.T) {
+	now := time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC)
+	for name, abs := range map[string]bool{"relative to the state directory": false, "absolute": true} {
+		t.Run(name, func(t *testing.T) {
+			var rec []recorded
+			srv := newServer(t, &rec)
+			defer srv.Close()
+			dir := t.TempDir()
+			path, want := "usage.json", filepath.Join(dir, "usage.json")
+			if abs {
+				want = filepath.Join(t.TempDir(), "published.json")
+				path = want
+			}
+			var stderr bytes.Buffer
+			if _, err := runCommand(context.Background(), "run", exportRunConfig(path), NewAdminClient(srv.URL, "k"), nil, dir, now, &stderr); err != nil {
+				t.Fatal(err)
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("unexpected stderr: %s", stderr.String())
+			}
+			raw, err := os.ReadFile(want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantJSON := `{"version":1,"accounts":[` +
+				`{"id":"sub2api-1","label":"my-sub","providerInstanceId":"claude_xb","windows":[{"id":"7d","kind":"weekly","label":"7-day","usedPercent":32,"resetsAt":"` + time.Unix(1788768000, 0).UTC().Format(time.RFC3339) + `"}]},` +
+				`{"id":"sub2api-14","label":"my-academic-gpt","providerInstanceId":"codex_sub2api","windows":[]}]}`
+			var e UsageExport
+			if err := json.Unmarshal(raw, &e); err != nil || mustJSON(t, e) != wantJSON {
+				t.Fatalf("usage.json\n got %s (err %v)\nwant %s", raw, err, wantJSON)
+			}
+			if unscopedListings(rec) != 1 {
+				t.Fatalf("expected one listing without a group filter: %+v", rec)
+			}
+		})
+	}
+}
+
+func TestPlanDoesNotWriteExport(t *testing.T) {
+	var rec []recorded
+	srv := newServer(t, &rec)
+	defer srv.Close()
+	dir := t.TempDir()
+	now := time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC)
+	if _, err := runCommand(context.Background(), "plan", exportRunConfig("usage.json"), NewAdminClient(srv.URL, "k"), nil, dir, now, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "usage.json")); !os.IsNotExist(err) {
+		t.Fatalf("plan wrote the export: %v", err)
+	}
+	if unscopedListings(rec) != 0 {
+		t.Fatalf("plan listed all accounts: %+v", rec)
+	}
+}
+
+// Without an export block a run makes exactly the requests 0.4.3 made.
+func TestRunWithoutExportBlockMakesNoExportRequest(t *testing.T) {
+	var rec []recorded
+	srv := newServer(t, &rec)
+	defer srv.Close()
+	dir := t.TempDir()
+	cfg := exportRunConfig("usage.json")
+	cfg.Export = nil
+	if _, err := runCommand(context.Background(), "run", cfg, NewAdminClient(srv.URL, "k"), nil, dir, time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if unscopedListings(rec) != 0 {
+		t.Fatalf("run without export listed all accounts: %+v", rec)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "usage.json")); !os.IsNotExist(err) {
+		t.Fatalf("run without export wrote a file: %v", err)
+	}
+}
+
+// newExportFailingServer serves the fake admin API, except that the unscoped
+// account listing fails on its second page.
+func newExportFailingServer(t *testing.T, rec *[]recorded) *httptest.Server {
+	t.Helper()
+	inner := newServer(t, rec)
+	t.Cleanup(inner.Close)
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/admin/accounts" && r.URL.Query().Get("group") == "" {
+			*rec = append(*rec, recorded{Method: r.Method, Path: r.URL.RequestURI()})
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("page") == "1" {
+				_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"id":1,"name":"someone@example.com","platform":"anthropic","status":"active","schedulable":true,"extra":{}}],"total":150,"page":1,"page_size":100,"pages":2}}`))
+				return
+			}
+			w.WriteHeader(500)
+			_, _ = w.Write([]byte(`{"code":500,"message":"boom"}`))
+			return
+		}
+		inner.Config.Handler.ServeHTTP(w, r)
+	}))
+}
+
+func TestExportFailureKeepsRunResult(t *testing.T) {
+	now := time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC)
+	var rec []recorded
+	srv := newExportFailingServer(t, &rec)
+	defer srv.Close()
+
+	withDir, withoutDir := t.TempDir(), t.TempDir()
+	previous := []byte(`{"version":1,"accounts":[]}` + "\n")
+	usage := filepath.Join(withDir, "usage.json")
+	if err := os.WriteFile(usage, previous, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	dWith, errWith := runCommand(context.Background(), "run", exportRunConfig("usage.json"), NewAdminClient(srv.URL, "k"), nil, withDir, now, &stderr)
+	without := exportRunConfig("usage.json")
+	without.Export = nil
+	dWithout, errWithout := runCommand(context.Background(), "run", without, NewAdminClient(srv.URL, "k"), nil, withoutDir, now, &bytes.Buffer{})
+
+	if errWith != nil || errWithout != nil {
+		t.Fatalf("run errors: with export %v, without %v", errWith, errWithout)
+	}
+	if len(dWith.Actions) == 0 || mustJSON(t, dWith) != mustJSON(t, dWithout) {
+		t.Fatalf("decision changed by a failed export\nwith    %s\nwithout %s", mustJSON(t, dWith), mustJSON(t, dWithout))
+	}
+	if got, _ := os.ReadFile(usage); !bytes.Equal(got, previous) {
+		t.Fatalf("previous usage.json replaced: %s", got)
+	}
+	entries, _ := os.ReadDir(withDir)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	if fmt.Sprint(names) != "[decisions.jsonl state.json usage.json]" {
+		t.Fatalf("state directory has %v; a temp file was left behind", names)
+	}
+	msg := stderr.String()
+	if !strings.HasPrefix(msg, "export: ") || strings.Contains(msg, "someone@example.com") {
+		t.Fatalf("stderr %q, want an export: line without account names", msg)
+	}
+}
+
+// The export runs after the policy step whatever its outcome, and never
+// replaces the run's error.
+func TestExportRunsWhenRunFails(t *testing.T) {
+	var rec []recorded
+	srv := newServer(t, &rec)
+	defer srv.Close()
+	dir := t.TempDir()
+	cfg := exportRunConfig("usage.json")
+	cfg.Accounts = append(cfg.Accounts, AccountPolicy{ID: 77, Name: "missing", Kind: "subscription"})
+	_, err := runCommand(context.Background(), "run", cfg, NewAdminClient(srv.URL, "k"), nil, dir, time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC), &bytes.Buffer{})
+	if err == nil {
+		t.Fatal("expected the run to fail on a missing policy account")
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "usage.json")); statErr != nil {
+		t.Fatalf("export not written after a failed run: %v", statErr)
+	}
+}
+
+func TestWriteUsageExportAtomic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "usage.json")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := UsageExport{Version: 1, Accounts: []UsageExportAccount{{ID: "sub2api-8", Label: "my-team", Windows: []UsageExportWindow{}}}}
+	if err := WriteUsageExport(path, e); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("mode %v err %v, want 0644", info.Mode().Perm(), err)
+	}
+	raw, _ := os.ReadFile(path)
+	var back UsageExport
+	if err := json.Unmarshal(raw, &back); err != nil || mustJSON(t, back) != mustJSON(t, e) {
+		t.Fatalf("content %s err %v", raw, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("directory has %d entries, want only usage.json", len(entries))
+	}
+	if err := WriteUsageExport(filepath.Join(dir, "missing", "usage.json"), e); err == nil {
+		t.Fatal("writing into a missing directory must fail")
+	}
+}

@@ -108,6 +108,39 @@ func (c *AdminClient) ListGroupAccounts(ctx context.Context, groupID int64) ([]A
 	return page.Items, nil
 }
 
+// accountPageSize and maxAccountPages bound ListAllAccounts.
+const (
+	accountPageSize = 100
+	maxAccountPages = 100
+)
+
+// ListAllAccounts returns every account sub2api has, across all groups. It
+// follows the reported page count and keeps the first copy of an account that
+// shifted between pages. Any failed page fails the whole listing.
+func (c *AdminClient) ListAllAccounts(ctx context.Context) ([]APIAccount, error) {
+	var out []APIAccount
+	seen := map[int64]bool{}
+	for page := 1; page <= maxAccountPages; page++ {
+		var p struct {
+			Items []APIAccount `json:"items"`
+			Pages int          `json:"pages"`
+		}
+		if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/api/v1/admin/accounts?page=%d&page_size=%d", page, accountPageSize), nil, &p); err != nil {
+			return nil, err
+		}
+		for _, a := range p.Items {
+			if !seen[a.ID] {
+				seen[a.ID] = true
+				out = append(out, a)
+			}
+		}
+		if page >= p.Pages || len(p.Items) == 0 {
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("account listing has more than %d pages", maxAccountPages)
+}
+
 // GetAccount returns one account by id. Only the fields APIAccount declares are
 // kept, so the credentials the route also returns are never carried further.
 func (c *AdminClient) GetAccount(ctx context.Context, id int64) (APIAccount, error) {

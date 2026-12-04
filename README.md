@@ -308,6 +308,7 @@ See [`deploy/config.example.json`](deploy/config.example.json).
 | `probe_model` | `claude-haiku-4-5-20251001` | model used for the one-message probe |
 | `probe_cooldown_hours` | `6` | minimum gap between probe attempts on one account |
 | `accounts[]` | required | ordered list; each has `id`, `name`, `kind` (`relay` or `subscription`), optional `ceiling_percent`, `fable_ceiling_percent`, `enforce_ceiling`, `drain_exempt`, `probe_exempt`, `window_max_age_hours`, `refresh_key_env` (subscriptions only: environment variable holding an API key whose group binds only this account, used to refresh its 7d sample; see step 7) |
+| `export` | none | optional usage export for T3 Code; see [Usage export for T3 Code](#usage-export-for-t3-code) |
 
 `relay` accounts (API-key relays with no visible quota) always stay in the
 base order. Only the listed accounts are ever read for policy or written. A
@@ -377,9 +378,76 @@ in `/etc/sub2api-quota-scheduler/relay-sync.env` at mode 0600, and note that
 the run needs it only to mint a token, which is cached at mode 0600 under the
 state directory and reused until it expires.
 
+## Usage export for T3 Code
+
+[T3 Code](https://github.com/pingdotgg/t3code) can show quota bars from an
+HTTP usage source: a URL that returns each account's quota windows as JSON.
+With an `export` block, every `run` (shadow or apply; `plan` never does) also
+writes that document for the accounts you list, Claude and OpenAI alike, so
+T3 Code, or a script, can read each subscription's weekly window.
+
+```json
+"export": {
+  "path": "usage.json",
+  "accounts": [
+    { "id": 8, "label": "team-plan", "provider_instance_id": "claudeAgent" },
+    { "id": 3, "label": "gpt-pro", "provider_instance_id": "codex" }
+  ]
+}
+```
+
+- `path` is relative to the state directory unless absolute. The systemd unit
+  may only write its state directory, so keep it relative and publish the file
+  from there, for example with a root `ExecStartPost=` that copies it to a
+  directory your web server serves.
+- `accounts[]` lists a sub2api account `id`, the `label` to show, and
+  optionally the T3 Code `provider_instance_id` the quota belongs to. These
+  accounts are independent of the policy `accounts[]` and of `group_id`: the
+  export lists every sub2api account, across groups, and picks these.
+- Each account is written as `sub2api-<id>` with one window
+  `{"id": "7d", "kind": "weekly", "label": "7-day", "usedPercent", "resetsAt"}`.
+  Anthropic accounts use `passive_usage_7d_utilization` × 100 and
+  `passive_usage_7d_reset`; OpenAI accounts use `codex_7d_used_percent` and
+  `codex_7d_reset_at`. `usedPercent` is clamped to 0–100 and rounded to two
+  decimals; `resetsAt` is UTC RFC 3339.
+- An account that is not active and schedulable, lacks either value, has a
+  reset in the past, or is missing from sub2api gets `"windows": []`, so a
+  reader sees no data rather than 0% used.
+- sub2api account names never appear in the file (one can be an email
+  address); only your labels do. The file holds no secrets but does show
+  your usage, so serve it only on a private network.
+- The file is replaced atomically (temporary file in the same directory, mode
+  0644, rename) after the run, whatever the run's outcome. If listing the
+  accounts or writing the file fails, the run prints `export: <error>` to
+  stderr and keeps the previous file; its decision, writes and exit status are
+  the same as without the export.
+
+The result looks like this:
+
+```json
+{
+  "version": 1,
+  "accounts": [
+    {
+      "id": "sub2api-8",
+      "label": "team-plan",
+      "providerInstanceId": "claudeAgent",
+      "windows": [
+        { "id": "7d", "kind": "weekly", "label": "7-day", "usedPercent": 9, "resetsAt": "2026-12-05T05:00:00Z" }
+      ]
+    },
+    { "id": "sub2api-3", "label": "gpt-pro", "providerInstanceId": "codex", "windows": [] }
+  ]
+}
+```
+
 ## Safety properties
 
 - Reads: `GET /api/v1/admin/accounts?group=<id>` and `GET /api/v1/admin/groups/<id>`.
+- With `export`: `GET /api/v1/admin/accounts?page=<n>&page_size=100` without a
+  group filter, following every page. Only the id, platform, status,
+  schedulable flag and the 7d fields of `extra` are used; credentials in the
+  response are never decoded.
 - `relay-sync` additionally reads `GET /api/v1/admin/accounts/<id>` locally and,
   on the upstream, `POST /api/v1/auth/login` and `GET /api/v1/admin/accounts`.
   Its only write is `POST /api/v1/admin/accounts/bulk-update` carrying one

@@ -22,5 +22,13 @@
     { "id": 1, "name": "personal-max", "kind": "subscription",
       "ceiling_percent": 60, "fable_ceiling_percent": 80, "enforce_ceiling": true,
       "probe_exempt": true, "refresh_key_env": "SUB2API_QUOTA_SCHEDULER_REFRESH_KEY_1" }
-  ]
+  ],
+  "export": {
+    "path": "usage.json",
+    "accounts": [
+      { "id": 8, "label": "team-plan", "provider_instance_id": "claudeAgent" },
+      { "id": 1, "label": "personal-max", "provider_instance_id": "claudeAgent" },
+      { "id": 3, "label": "gpt-pro", "provider_instance_id": "codex" }
+    ]
+  }
 }

@@ -96,3 +96,33 @@ func TestLoadConfigRefreshKeyEnvValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfigExportValidation(t *testing.T) {
+	cfg, err := LoadConfig(writeTemp(t, `{"group_id":12,"accounts":[{"id":1,"name":"a","kind":"subscription"}],"export":{"path":"usage.json","accounts":[{"id":8,"label":"my-team","provider_instance_id":"claude_xb"},{"id":2,"label":"gpt-2","provider_instance_id":"codex_sub2api"}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Export == nil || cfg.Export.Path != "usage.json" || len(cfg.Export.Accounts) != 2 || cfg.Export.Accounts[0] != (ExportAccount{ID: 8, Label: "my-team", ProviderInstanceID: "claude_xb"}) {
+		t.Fatalf("export: %+v", cfg.Export)
+	}
+	for name, export := range map[string]string{
+		"duplicate id": `{"path":"usage.json","accounts":[{"id":8,"label":"a"},{"id":8,"label":"b"}]}`,
+		"empty label":  `{"path":"usage.json","accounts":[{"id":8,"label":""}]}`,
+		"no accounts":  `{"path":"usage.json","accounts":[]}`,
+		"no path":      `{"accounts":[{"id":8,"label":"a"}]}`,
+		"bad id":       `{"path":"usage.json","accounts":[{"id":0,"label":"a"}]}`,
+	} {
+		body := `{"group_id":12,"accounts":[{"id":1,"name":"a","kind":"subscription"}],"export":` + export + `}`
+		if _, err := LoadConfig(writeTemp(t, body)); err == nil || !strings.Contains(err.Error(), "export") {
+			t.Fatalf("%s: expected an export error, got %v", name, err)
+		}
+	}
+}
+
+// A config without an export block behaves exactly as before 0.5.0.
+func TestLoadConfigWithoutExportBlock(t *testing.T) {
+	cfg, err := LoadConfig(writeTemp(t, `{"group_id":12,"accounts":[{"id":1,"name":"a","kind":"subscription"}]}`))
+	if err != nil || cfg.Export != nil {
+		t.Fatalf("cfg.Export=%+v err=%v, want nil", cfg.Export, err)
+	}
+}

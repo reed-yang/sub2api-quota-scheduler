@@ -68,7 +68,7 @@ sub2api v0.2.0 自己回答不了这个问题：
 1. 从 [Releases](https://github.com/reed-yang/sub2api-quota-scheduler/releases) 下载 `sub2api-quota-scheduler-linux-amd64` 或 `-arm64`，或本地 `sh build.sh` 编译。
 2. 在 sub2api 后台生成 admin API key。
 3. 复制 `deploy/config.example.json` 为 `config.json`，填 `group_id`、按偏好顺序列出账号 ID，需要保留的账号加上 `ceiling_percent` / `fable_ceiling_percent` / `enforce_ceiling`。`mode` 先保持 `shadow`。
-4. 把二进制（命名为 `sub2api-quota-scheduler`）、`config.json`、`deploy/` 下两个 unit 文件和 `install.sh` 放到宿主机同一目录，然后：
+4. 把二进制（命名为 `sub2api-quota-scheduler`）、`config.json`、`deploy/` 下两个 unit 文件、`sub2api-quota-scheduler.logrotate` 和 `install.sh` 放到宿主机同一目录，然后：
 
    ```sh
    sudo sh install.sh
@@ -76,6 +76,8 @@ sub2api v0.2.0 自己回答不了这个问题：
    sudo systemctl start sub2api-quota-scheduler.service
    journalctl -u sub2api-quota-scheduler -n 3 -o cat
    ```
+
+   宿主机有 `/etc/logrotate.d` 时，安装脚本还会装上 `/etc/logrotate.d/sub2api-quota-scheduler`。宿主机定期运行 logrotate 并读取这个目录时（Debian 上是 `logrotate` 包每天运行的 `logrotate.timer`），`decisions.jsonl` 每周轮转、保留最近 12 份轮转文件（调度器持续运行时约三个月），除最新一份外都压缩；在 Debian 默认的 `logrotate.conf` 下，文件名依次为 `decisions.jsonl.1`、`decisions.jsonl.2.gz` 等。其他软件包也会创建 `/etc/logrotate.d` 而不安装 logrotate，所以有这个目录不代表这份文件会被读取。logrotate 第一次看到这个文件时只做记录，这要等到有一轮运行写出它之后，第一次轮转在那之后大约一周之内。要改保留期就编辑这个文件：安装脚本从不覆盖已有的这份文件，升级会保留你的修改。
 
 5. 观察一段时间 shadow 判定：`sudo tail -n 1 /var/lib/sub2api-quota-scheduler/decisions.jsonl` 或 `journalctl -u sub2api-quota-scheduler -o cat`。
 6. 把 `/etc/sub2api-quota-scheduler/config.json` 里的 `mode` 改为 `apply`。

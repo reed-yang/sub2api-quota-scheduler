@@ -1,0 +1,16 @@
+# Rotates the scheduler's decision log; install.sh installs this file as
+# /etc/logrotate.d/sub2api-quota-scheduler and keeps an existing copy, so
+# edit that copy to change the retention.
+# Every run reopens decisions.jsonl, so renaming it is enough. nocreate lets
+# the next run create the file as the service's dynamic user with mode 0600,
+# and delaycompress lets a run that opened it just before the rename finish
+# its line.
+/var/lib/sub2api-quota-scheduler/decisions.jsonl {
+    weekly
+    rotate 12
+    compress
+    delaycompress
+    missingok
+    notifempty
+    nocreate
+}

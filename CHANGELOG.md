@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `deploy/sub2api-quota-scheduler.logrotate`: every run appends a line to
+  `decisions.jsonl` and nothing trimmed it. The file rotates
+  `/var/lib/sub2api-quota-scheduler/decisions.jsonl` weekly and keeps 12
+  rotated files, all but the newest gzip-compressed (with Debian's default
+  `logrotate.conf`, `decisions.jsonl.1`, `decisions.jsonl.2.gz`, ...). The
+  scheduler reopens the file on every run, so a rename is enough; `nocreate`
+  overrides a global `create`, so the next run creates the file as the
+  service's dynamic user with mode 0600, and `delaycompress` lets a run that
+  opened the file just before the rename finish its line. logrotate only
+  records the file the first time it finds it, after a run has written it,
+  and the first rotation comes within about a week after that.
+
+### Changed
+
+- `install.sh` installs the staged logrotate file as
+  `/etc/logrotate.d/sub2api-quota-scheduler`, mode 0644. Like `config.json`,
+  an existing copy is kept, so a retention edit survives upgrades; the
+  installer notes when that copy differs from the staged one, and when the
+  host has no `/etc/logrotate.d`, that the decision log will not be rotated.
+- Release assets include `sub2api-quota-scheduler.logrotate`.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

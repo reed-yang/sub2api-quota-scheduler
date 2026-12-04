@@ -22,6 +22,7 @@ jobs:
           grep -q '^StateDirectory=sub2api-quota-scheduler$' deploy/sub2api-quota-scheduler.service
           grep -q '^EnvironmentFile=/etc/sub2api-quota-scheduler/env$' deploy/sub2api-quota-scheduler.service
           grep -q 'NAME=sub2api-quota-scheduler' deploy/install.sh
+          grep -Fqx '/var/lib/sub2api-quota-scheduler/decisions.jsonl {' deploy/sub2api-quota-scheduler.logrotate
           grep -q '"admin_key_env": "SUB2API_QUOTA_SCHEDULER_ADMIN_KEY"' deploy/config.example.json
           ! grep -rn --exclude-dir=.git --exclude=CHANGELOG.md --exclude=migrate-from-0.1.0.sh --exclude=install.sh 'sub2c[c]' .
       - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /tmp/sub2api-quota-scheduler .

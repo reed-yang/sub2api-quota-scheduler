@@ -257,8 +257,8 @@ sub2api v0.2.0 or compatible on the host, nothing else.
    per-account ceilings where you want a reserve. Leave `mode` as `shadow`.
 
 4. **Install on the host.** Put the binary (the release asset name works as
-   is), `config.json`, both unit files from `deploy/`, and `deploy/install.sh`
-   in one directory, then:
+   is), `config.json`, both unit files and `sub2api-quota-scheduler.logrotate`
+   from `deploy/`, and `deploy/install.sh` in one directory, then:
 
    ```sh
    sudo sh install.sh
@@ -271,6 +271,20 @@ sub2api v0.2.0 or compatible on the host, nothing else.
    `/etc/sub2api-quota-scheduler/config.json`, and enables the timer. The service
    runs as a dynamic unprivileged user, may only reach `127.0.0.1`, and keeps
    its state in `/var/lib/sub2api-quota-scheduler`.
+
+   When the host has `/etc/logrotate.d`, the installer also installs
+   `/etc/logrotate.d/sub2api-quota-scheduler`. Where logrotate runs
+   periodically and reads that directory (on Debian, the `logrotate` package's
+   daily `logrotate.timer`), it rotates `decisions.jsonl` weekly and keeps the
+   12 newest rotated files (about three months while the scheduler runs), all
+   but the newest compressed: with Debian's default `logrotate.conf`,
+   `decisions.jsonl.1`, `decisions.jsonl.2.gz`, and so on. Other packages can
+   create `/etc/logrotate.d` without installing logrotate, so the directory
+   alone does not mean the file is read. logrotate only records the file the
+   first time it finds it, which is after a run has written it, and the first
+   rotation comes within about a week after that. To change the retention,
+   edit that file: the installer never replaces an existing copy, so upgrades
+   keep the edit.
 
 5. **Watch shadow decisions** for a while:
 
@@ -578,7 +592,9 @@ No. Loopback HTTP to the admin API is the only dependency.
 
 **Can I run it from cron instead of systemd?**
 Yes: run `sub2api-quota-scheduler run --config ... --state-dir <dir>` with the
-key in the environment. The systemd unit just adds sandboxing.
+key in the environment. The systemd unit just adds sandboxing. The installed
+logrotate file covers only `/var/lib/sub2api-quota-scheduler/decisions.jsonl`,
+so a decision log in another state directory needs its own rotation.
 
 ## Contributing
 

@@ -495,6 +495,62 @@ func TestFailedRunKeepsExport(t *testing.T) {
 	}
 }
 
+// An export path naming the scheduler's own state file, its temporary file or
+// the decision log, in any spelling of the state directory, is an export
+// error: the run's files and result stay as they would be without an export.
+func TestExportRefusesSchedulerFiles(t *testing.T) {
+	now := time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC)
+	cases := map[string]func(dir string) string{
+		"state file":      func(string) string { return "state.json" },
+		"state temp file": func(string) string { return "state.json.tmp" },
+		"decision log":    func(string) string { return "decisions.jsonl" },
+		"absolute":        func(dir string) string { return filepath.Join(dir, "state.json") },
+		"dot-dot":         func(string) string { return "sub/../decisions.jsonl" },
+		"symlinked state dir": func(dir string) string {
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(dir, link); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(link, "state.json")
+		},
+	}
+	for name, path := range cases {
+		t.Run(name, func(t *testing.T) {
+			var rec []recorded
+			srv := newServer(t, &rec)
+			defer srv.Close()
+			withDir, withoutDir := t.TempDir(), t.TempDir()
+			var stderr bytes.Buffer
+			dWith, errWith := runCommand(context.Background(), "run", exportRunConfig(path(withDir)), NewAdminClient(srv.URL, "k"), nil, withDir, now, at(now), &stderr)
+			without := exportRunConfig("usage.json")
+			without.Export = nil
+			dWithout, errWithout := runCommand(context.Background(), "run", without, NewAdminClient(srv.URL, "k"), nil, withoutDir, now, at(now), &bytes.Buffer{})
+			if errWith != nil || errWithout != nil || mustJSON(t, dWith) != mustJSON(t, dWithout) {
+				t.Fatalf("run changed by the export: errors %v / %v", errWith, errWithout)
+			}
+			for _, f := range []string{"state.json", "decisions.jsonl"} {
+				got, _ := os.ReadFile(filepath.Join(withDir, f))
+				want, _ := os.ReadFile(filepath.Join(withoutDir, f))
+				if len(want) == 0 || !bytes.Equal(got, want) {
+					t.Fatalf("%s overwritten by the export:\n got %s\nwant %s", f, got, want)
+				}
+			}
+			entries, _ := os.ReadDir(withDir)
+			var names []string
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			sort.Strings(names)
+			if fmt.Sprint(names) != "[decisions.jsonl state.json]" {
+				t.Fatalf("state directory has %v", names)
+			}
+			if !strings.HasPrefix(stderr.String(), "export: ") {
+				t.Fatalf("stderr %q, want an export: line", stderr.String())
+			}
+		})
+	}
+}
+
 func TestWriteUsageExportAtomic(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "usage.json")

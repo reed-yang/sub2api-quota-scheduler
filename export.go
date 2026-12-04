@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -159,9 +160,41 @@ func WriteUsageExport(path string, e UsageExport) (err error) {
 func exportUsage(cfg *Config, client *AdminClient, stateDir string, clock func() time.Time) error {
 	ctx, cancel := context.WithTimeout(context.Background(), exportTimeout)
 	defer cancel()
+	path := cfg.Export.ResolvedPath(stateDir)
+	if err := checkExportPath(path, stateDir); err != nil {
+		return err
+	}
 	accounts, err := client.ListAllAccounts(ctx)
 	if err != nil {
 		return fmt.Errorf("list accounts: %w", err)
 	}
-	return WriteUsageExport(cfg.Export.ResolvedPath(stateDir), BuildUsageExport(accounts, *cfg.Export, clock()))
+	return WriteUsageExport(path, BuildUsageExport(accounts, *cfg.Export, clock()))
+}
+
+// checkExportPath refuses an export path that names one of the files a run
+// keeps in stateDir. The export replaces its target by renaming onto that
+// directory entry, so it collides when the target's directory is the state
+// directory, however spelled, and its name is one of those files. Names are
+// compared without case, for case-insensitive file systems.
+func checkExportPath(path, stateDir string) error {
+	for _, own := range []string{stateFile, stateFile + ".tmp", decisionsFile} {
+		if strings.EqualFold(filepath.Base(path), own) && sameDir(filepath.Dir(path), stateDir) {
+			return fmt.Errorf("export path %s is the scheduler's own %s", path, own)
+		}
+	}
+	return nil
+}
+
+// sameDir reports whether a and b name the same directory: the same absolute
+// path, or, when both exist, the same directory reached another way, such as
+// through a symlink.
+func sameDir(a, b string) bool {
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA == nil && errB == nil && absA == absB {
+		return true
+	}
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }

@@ -17,10 +17,11 @@ All notable changes to this project are documented here. The format follows
   account that is not active and schedulable, lacks usage or reset, or has no
   future reset gets no window. sub2api account names are never written. The
   file is replaced atomically; a run that fails leaves the previous file in
-  place. A failed export prints `export: <error>` to stderr, without any text
-  from sub2api's responses, and leaves the previous file and the run's
-  decision, writes and exit status unchanged. Without an `export` block a run
-  behaves exactly as in 0.4.3.
+  place. A path naming the scheduler's own state or decision log is refused. A
+  failed export prints `export: <error>` to stderr, without any text from
+  sub2api's responses, and leaves the previous file and the run's decision,
+  writes and exit status unchanged. Without an `export` block a run behaves
+  exactly as in 0.4.3.
 
 ## [0.4.3] - 2026-10-11
 

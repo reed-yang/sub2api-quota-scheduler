@@ -400,7 +400,13 @@ window.
 - `path` is relative to the state directory unless absolute. The systemd unit
   may only write its state directory, so keep it relative and publish the file
   from there, for example with a root `ExecStartPost=` that copies it to a
-  directory your web server serves. A path that names the scheduler's own
+  temporary name in a directory your web server serves and renames that over
+  the served file, so a reader never gets a partial copy. Keep the file's
+  modification time in the copy (for example `cp --preserve=timestamps`): a
+  run whose export fails still succeeds, so `ExecStartPost=` still runs, and a
+  plain copy would make the previous data look new. Skip the copy while the
+  file does not exist yet: a failing `ExecStartPost=` marks the unit failed
+  although the run succeeded. A path that names the scheduler's own
   `state.json`, `state.json.tmp` or `decisions.jsonl`, in any spelling of the
   state directory, is refused as an export error.
 - `accounts[]` lists a sub2api account `id`, the `label` to show, and

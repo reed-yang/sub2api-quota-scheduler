@@ -434,10 +434,13 @@ window.
   writing the file fails, the run prints `export: <error>` to stderr and keeps
   the previous file; its decision, writes and exit status are the same as
   without the export. A page that lacks its items or page count, or
-  contradicts the page count, fails the listing rather than ending it, so a
-  partial listing never replaces the file. A failed listing is reported by
-  page, HTTP status and sub2api code, or an error category such as a timeout,
-  never with sub2api's message, which can name accounts.
+  contradicts the page count, fails the listing rather than ending it, so such
+  a listing never replaces the file. The pages are separate requests, not one
+  snapshot: an account that moves between pages while they are read can be
+  missed, and that run's file then shows it with `"windows": []`. A failed
+  listing is reported by page, HTTP status and sub2api code, or an error
+  category such as a timeout, never with sub2api's message, which can name
+  accounts.
 
 The result looks like this:
 
@@ -492,7 +495,9 @@ The result looks like this:
   own API key, at most once an hour per account and three per run, only while
   sub2api's last sample shows the window ended (or none). This is one real
   message through the account's dedicated group.
-- Any fetch failure or missing account aborts the run before any write.
+- A failure to read the group or its accounts at the start of a run, or a
+  missing account, aborts the run before any write. The export's listing
+  comes after the run's writes, and its failure does not undo them.
 - All writes go through the audited admin API; nothing touches PostgreSQL or
   Redis directly.
 - The admin key and refresh keys are read from the environment and never

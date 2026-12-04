@@ -88,13 +88,14 @@ func command(name string, args []string) error {
 	return nil
 }
 
-// runCommand performs one run or plan. For run with an export block it then
-// writes the usage export, whatever the run's outcome; an export failure is
-// reported to stderr and changes neither the decision nor the returned error.
+// runCommand performs one run or plan. For a run with an export block that
+// succeeded it then writes the usage export; a failed run leaves the previous
+// export in place. An export failure is reported to stderr and changes
+// neither the decision nor the returned error.
 func runCommand(ctx context.Context, name string, cfg *Config, client *AdminClient, refreshKeys map[int64]string, stateDir string, now time.Time, stderr io.Writer) (Decision, error) {
 	write := name == "run" && cfg.Mode == "apply"
 	d, err := runOnce(ctx, cfg, client, refreshKeys, stateDir, write, now)
-	if name == "run" && cfg.Export != nil {
+	if err == nil && name == "run" && cfg.Export != nil {
 		if xerr := exportUsage(cfg, client, stateDir, now); xerr != nil {
 			fmt.Fprintln(stderr, "export:", xerr)
 		}

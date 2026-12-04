@@ -382,9 +382,10 @@ state directory and reused until it expires.
 
 [T3 Code](https://github.com/pingdotgg/t3code) can show quota bars from an
 HTTP usage source: a URL that returns each account's quota windows as JSON.
-With an `export` block, every `run` (shadow or apply; `plan` never does) also
-writes that document for the accounts you list, Claude and OpenAI alike, so
-T3 Code, or a script, can read each subscription's weekly window.
+With an `export` block, every `run` that succeeds (shadow or apply; `plan`
+never does) also writes that document for the accounts you list, Claude and
+OpenAI alike, so T3 Code, or a script, can read each subscription's weekly
+window.
 
 ```json
 "export": {
@@ -417,7 +418,9 @@ T3 Code, or a script, can read each subscription's weekly window.
   address); only your labels do. The file holds no secrets but does show
   your usage, so serve it only on a private network.
 - The file is replaced atomically (temporary file in the same directory, mode
-  0644, rename) after the run, whatever the run's outcome. If listing the
+  0644, rename) after a run that succeeds. A run that fails, for example on
+  a policy account missing from sub2api, leaves the previous file in place,
+  so its age shows that the data stopped updating. If listing the
   accounts or writing the file fails, the run prints `export: <error>` to
   stderr and keeps the previous file; its decision, writes and exit status are
   the same as without the export.

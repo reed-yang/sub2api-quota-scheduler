@@ -317,21 +317,41 @@ func TestExportFailureKeepsRunResult(t *testing.T) {
 	}
 }
 
-// The export runs after the policy step whatever its outcome, and never
-// replaces the run's error.
-func TestExportRunsWhenRunFails(t *testing.T) {
+// A run whose policy step fails keeps the last good export untouched and
+// returns the same error as a run without an export block.
+func TestFailedRunKeepsExport(t *testing.T) {
 	var rec []recorded
 	srv := newServer(t, &rec)
 	defer srv.Close()
-	dir := t.TempDir()
-	cfg := exportRunConfig("usage.json")
-	cfg.Accounts = append(cfg.Accounts, AccountPolicy{ID: 77, Name: "missing", Kind: "subscription"})
-	_, err := runCommand(context.Background(), "run", cfg, NewAdminClient(srv.URL, "k"), nil, dir, time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC), &bytes.Buffer{})
-	if err == nil {
-		t.Fatal("expected the run to fail on a missing policy account")
+	now := time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC)
+	withDir, withoutDir := t.TempDir(), t.TempDir()
+	usage := filepath.Join(withDir, "usage.json")
+	previous := []byte(`{"version":1,"accounts":[]}` + "\n")
+	if err := os.WriteFile(usage, previous, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if _, statErr := os.Stat(filepath.Join(dir, "usage.json")); statErr != nil {
-		t.Fatalf("export not written after a failed run: %v", statErr)
+	mtime := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(usage, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	missing := func(cfg *Config) *Config {
+		cfg.Accounts = append(cfg.Accounts, AccountPolicy{ID: 77, Name: "missing", Kind: "subscription"})
+		return cfg
+	}
+	_, errWith := runCommand(context.Background(), "run", missing(exportRunConfig("usage.json")), NewAdminClient(srv.URL, "k"), nil, withDir, now, &bytes.Buffer{})
+	without := missing(exportRunConfig("usage.json"))
+	without.Export = nil
+	_, errWithout := runCommand(context.Background(), "run", without, NewAdminClient(srv.URL, "k"), nil, withoutDir, now, &bytes.Buffer{})
+	if errWith == nil || errWithout == nil || errWith.Error() != errWithout.Error() {
+		t.Fatalf("run error with export %v, without %v; want the same policy error", errWith, errWithout)
+	}
+	got, _ := os.ReadFile(usage)
+	info, err := os.Stat(usage)
+	if err != nil || !bytes.Equal(got, previous) || !info.ModTime().Equal(mtime) {
+		t.Fatalf("previous usage.json changed by a failed run: %s (mtime %v, err %v)", got, info.ModTime(), err)
+	}
+	if unscopedListings(rec) != 0 {
+		t.Fatalf("a failed run listed all accounts for the export: %+v", rec)
 	}
 }
 

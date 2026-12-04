@@ -9,17 +9,18 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - Optional `export` block: after each `run` that succeeds (shadow or apply,
-  never `plan`), write a T3 Code HTTP usage-source document for the listed accounts, Claude
-  and OpenAI alike. The accounts come from a listing of every sub2api account
-  (`GET /api/v1/admin/accounts` without a group filter, all pages). Each
-  becomes `sub2api-<id>` with the configured label and T3 provider instance
-  and one `7d` weekly window; an account that is not active and schedulable,
-  lacks usage or reset, or has no future reset gets no window. sub2api account
-  names are never written. The file is replaced atomically; a run that fails
-  leaves the previous file in place. A failed export
-  prints `export: <error>` to stderr and leaves the previous file and the
-  run's decision, writes and exit status unchanged. Without an `export` block
-  a run behaves exactly as in 0.4.3.
+  never `plan`), write a T3 Code HTTP usage-source document for the listed
+  accounts, Claude and OpenAI alike. The accounts come from a listing of every
+  sub2api account (`GET /api/v1/admin/accounts` without a group filter, all
+  pages). Each becomes `sub2api-<id>` with the configured label and T3
+  provider instance and one `7d` weekly window; an account that is not active
+  and schedulable, lacks usage or reset, or has no future reset gets no
+  window. sub2api account names are never written. The file is replaced
+  atomically; a run that fails leaves the previous file in place. A failed
+  export prints `export: <error>` to stderr, without any text from sub2api's
+  responses, and leaves the previous file and the run's decision, writes and
+  exit status unchanged. Without an `export` block a run behaves exactly as in
+  0.4.3.
 
 ## [0.4.3] - 2026-10-11
 

@@ -423,7 +423,9 @@ window.
   so its age shows that the data stopped updating. If listing the
   accounts or writing the file fails, the run prints `export: <error>` to
   stderr and keeps the previous file; its decision, writes and exit status are
-  the same as without the export.
+  the same as without the export. A failed listing is reported by page, HTTP
+  status and sub2api code, or an error category such as `timed out`, never
+  with sub2api's message, which can name accounts.
 
 The result looks like this:
 

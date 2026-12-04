@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -39,6 +41,22 @@ type envelope struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
 	Data    json.RawMessage `json:"data"`
+}
+
+// apiError is an admin API response that failed: a body that is not JSON, a
+// status of 300 or more, or a non-zero code. Message is sub2api's own text.
+type apiError struct {
+	Method, Path string
+	Status, Code int
+	Message      string
+	NonJSON      bool
+}
+
+func (e *apiError) Error() string {
+	if e.NonJSON {
+		return fmt.Sprintf("%s %s: status %d, non-JSON body", e.Method, e.Path, e.Status)
+	}
+	return fmt.Sprintf("%s %s: status %d code %d: %s", e.Method, e.Path, e.Status, e.Code, e.Message)
 }
 
 // AdminClient talks to the sub2api admin API with an admin API key.
@@ -85,10 +103,10 @@ func (c *AdminClient) do(ctx context.Context, method, path string, body any, out
 	}
 	var env envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return fmt.Errorf("%s %s: status %d, non-JSON body", method, path, resp.StatusCode)
+		return &apiError{Method: method, Path: path, Status: resp.StatusCode, NonJSON: true}
 	}
 	if resp.StatusCode >= 300 || env.Code != 0 {
-		return fmt.Errorf("%s %s: status %d code %d: %s", method, path, resp.StatusCode, env.Code, env.Message)
+		return &apiError{Method: method, Path: path, Status: resp.StatusCode, Code: env.Code, Message: env.Message}
 	}
 	if out != nil && len(env.Data) > 0 {
 		return json.Unmarshal(env.Data, out)
@@ -116,7 +134,10 @@ const (
 
 // ListAllAccounts returns every account sub2api has, across all groups. It
 // follows the reported page count and keeps the first copy of an account that
-// shifted between pages. Any failed page fails the whole listing.
+// shifted between pages. Any failed page fails the whole listing, with an
+// error that names the page and at most the HTTP status, sub2api's code or an
+// error category: these errors reach a log, and sub2api's message or other
+// response text can carry account details.
 func (c *AdminClient) ListAllAccounts(ctx context.Context) ([]APIAccount, error) {
 	var out []APIAccount
 	seen := map[int64]bool{}
@@ -126,7 +147,7 @@ func (c *AdminClient) ListAllAccounts(ctx context.Context) ([]APIAccount, error)
 			Pages int          `json:"pages"`
 		}
 		if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/api/v1/admin/accounts?page=%d&page_size=%d", page, accountPageSize), nil, &p); err != nil {
-			return nil, err
+			return nil, listPageError(page, err)
 		}
 		for _, a := range p.Items {
 			if !seen[a.ID] {
@@ -139,6 +160,27 @@ func (c *AdminClient) ListAllAccounts(ctx context.Context) ([]APIAccount, error)
 		}
 	}
 	return nil, fmt.Errorf("account listing has more than %d pages", maxAccountPages)
+}
+
+// listPageError reduces a failed page request to the page number plus the
+// HTTP status and sub2api's code, or plus an error category.
+func listPageError(page int, err error) error {
+	var ae *apiError
+	var ue *url.Error
+	switch {
+	case errors.As(err, &ae) && ae.NonJSON:
+		return fmt.Errorf("page %d: status %d, non-JSON body", page, ae.Status)
+	case errors.As(err, &ae):
+		return fmt.Errorf("page %d: status %d code %d", page, ae.Status, ae.Code)
+	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ue) && ue.Timeout():
+		return fmt.Errorf("page %d: timed out", page)
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("page %d: canceled", page)
+	case errors.As(err, &ue):
+		return fmt.Errorf("page %d: request failed", page)
+	default:
+		return fmt.Errorf("page %d: unreadable response", page)
+	}
 }
 
 // GetAccount returns one account by id. Only the fields APIAccount declares are

@@ -254,8 +254,8 @@ func TestRunWithoutExportBlockMakesNoExportRequest(t *testing.T) {
 }
 
 // newExportFailingServer serves the fake admin API, except that the unscoped
-// account listing fails on its second page.
-func newExportFailingServer(t *testing.T, rec *[]recorded) *httptest.Server {
+// account listing answers its second page with the given status and body.
+func newExportFailingServer(t *testing.T, rec *[]recorded, status int, page2 string) *httptest.Server {
 	t.Helper()
 	inner := newServer(t, rec)
 	t.Cleanup(inner.Close)
@@ -267,53 +267,69 @@ func newExportFailingServer(t *testing.T, rec *[]recorded) *httptest.Server {
 				_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"id":1,"name":"someone@example.com","platform":"anthropic","status":"active","schedulable":true,"extra":{}}],"total":150,"page":1,"page_size":100,"pages":2}}`))
 				return
 			}
-			w.WriteHeader(500)
-			_, _ = w.Write([]byte(`{"code":500,"message":"boom"}`))
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(page2))
 			return
 		}
 		inner.Config.Handler.ServeHTTP(w, r)
 	}))
 }
 
+// exportSecret stands for account details a sub2api error message can carry.
+const exportSecret = "private-label-7f3a"
+
 func TestExportFailureKeepsRunResult(t *testing.T) {
-	now := time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC)
-	var rec []recorded
-	srv := newExportFailingServer(t, &rec)
-	defer srv.Close()
+	cases := []struct {
+		name, page2, wantErr string
+		status               int
+	}{
+		{"server error", `{"code":500,"message":"account ` + exportSecret + ` failed"}`, "page 2: status 500 code 500", 500},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC)
+			var rec []recorded
+			srv := newExportFailingServer(t, &rec, tc.status, tc.page2)
+			defer srv.Close()
 
-	withDir, withoutDir := t.TempDir(), t.TempDir()
-	previous := []byte(`{"version":1,"accounts":[]}` + "\n")
-	usage := filepath.Join(withDir, "usage.json")
-	if err := os.WriteFile(usage, previous, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var stderr bytes.Buffer
-	dWith, errWith := runCommand(context.Background(), "run", exportRunConfig("usage.json"), NewAdminClient(srv.URL, "k"), nil, withDir, now, &stderr)
-	without := exportRunConfig("usage.json")
-	without.Export = nil
-	dWithout, errWithout := runCommand(context.Background(), "run", without, NewAdminClient(srv.URL, "k"), nil, withoutDir, now, &bytes.Buffer{})
+			withDir, withoutDir := t.TempDir(), t.TempDir()
+			previous := []byte(`{"version":1,"accounts":[]}` + "\n")
+			usage := filepath.Join(withDir, "usage.json")
+			if err := os.WriteFile(usage, previous, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			dWith, errWith := runCommand(context.Background(), "run", exportRunConfig("usage.json"), NewAdminClient(srv.URL, "k"), nil, withDir, now, &stderr)
+			without := exportRunConfig("usage.json")
+			without.Export = nil
+			dWithout, errWithout := runCommand(context.Background(), "run", without, NewAdminClient(srv.URL, "k"), nil, withoutDir, now, &bytes.Buffer{})
 
-	if errWith != nil || errWithout != nil {
-		t.Fatalf("run errors: with export %v, without %v", errWith, errWithout)
-	}
-	if len(dWith.Actions) == 0 || mustJSON(t, dWith) != mustJSON(t, dWithout) {
-		t.Fatalf("decision changed by a failed export\nwith    %s\nwithout %s", mustJSON(t, dWith), mustJSON(t, dWithout))
-	}
-	if got, _ := os.ReadFile(usage); !bytes.Equal(got, previous) {
-		t.Fatalf("previous usage.json replaced: %s", got)
-	}
-	entries, _ := os.ReadDir(withDir)
-	var names []string
-	for _, e := range entries {
-		names = append(names, e.Name())
-	}
-	sort.Strings(names)
-	if fmt.Sprint(names) != "[decisions.jsonl state.json usage.json]" {
-		t.Fatalf("state directory has %v; a temp file was left behind", names)
-	}
-	msg := stderr.String()
-	if !strings.HasPrefix(msg, "export: ") || strings.Contains(msg, "someone@example.com") {
-		t.Fatalf("stderr %q, want an export: line without account names", msg)
+			if errWith != nil || errWithout != nil {
+				t.Fatalf("run errors: with export %v, without %v", errWith, errWithout)
+			}
+			if len(dWith.Actions) == 0 || mustJSON(t, dWith) != mustJSON(t, dWithout) {
+				t.Fatalf("decision changed by a failed export\nwith    %s\nwithout %s", mustJSON(t, dWith), mustJSON(t, dWithout))
+			}
+			if got, _ := os.ReadFile(usage); !bytes.Equal(got, previous) {
+				t.Fatalf("previous usage.json replaced: %s", got)
+			}
+			entries, _ := os.ReadDir(withDir)
+			var names []string
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			sort.Strings(names)
+			if fmt.Sprint(names) != "[decisions.jsonl state.json usage.json]" {
+				t.Fatalf("state directory has %v; a temp file was left behind", names)
+			}
+			msg := stderr.String()
+			if !strings.HasPrefix(msg, "export: ") || !strings.Contains(msg, tc.wantErr) {
+				t.Fatalf("stderr %q, want an export: line naming %q", msg, tc.wantErr)
+			}
+			if strings.Contains(msg, "someone@example.com") || strings.Contains(msg, exportSecret) {
+				t.Fatalf("stderr %q carries text from sub2api's response", msg)
+			}
+		})
 	}
 }
 

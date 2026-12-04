@@ -149,8 +149,9 @@ func WriteUsageExport(path string, e UsageExport) (err error) {
 }
 
 // exportUsage lists every account and writes the export for the configured
-// ones. Errors carry no account names: a failed request reports its path,
-// status and sub2api's error message, as the run's own errors do.
+// ones. Errors carry no account names and no text from sub2api's responses:
+// a failed listing reports the page and its HTTP status and code, or an error
+// category.
 func exportUsage(cfg *Config, client *AdminClient, stateDir string, now time.Time) error {
 	ctx, cancel := context.WithTimeout(context.Background(), exportTimeout)
 	defer cancel()

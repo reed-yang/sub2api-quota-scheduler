@@ -134,28 +134,43 @@ const (
 
 // ListAllAccounts returns every account sub2api has, across all groups. It
 // follows the reported page count and keeps the first copy of an account that
-// shifted between pages. Any failed page fails the whole listing, with an
-// error that names the page and at most the HTTP status, sub2api's code or an
-// error category: these errors reach a log, and sub2api's message or other
-// response text can carry account details.
+// shifted between pages. Any failed or malformed page fails the whole
+// listing, so a partial listing is never taken for a complete one. Errors
+// name the page and at most the HTTP status, sub2api's code or an error
+// category: these errors reach a log, and sub2api's message or other response
+// text can carry account details.
 func (c *AdminClient) ListAllAccounts(ctx context.Context) ([]APIAccount, error) {
 	var out []APIAccount
 	seen := map[int64]bool{}
 	for page := 1; page <= maxAccountPages; page++ {
+		// Pointers tell a missing or null field from an empty one.
 		var p struct {
-			Items []APIAccount `json:"items"`
-			Pages int          `json:"pages"`
+			Items *[]APIAccount `json:"items"`
+			Pages *int          `json:"pages"`
 		}
 		if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/api/v1/admin/accounts?page=%d&page_size=%d", page, accountPageSize), nil, &p); err != nil {
 			return nil, listPageError(page, err)
 		}
-		for _, a := range p.Items {
+		if p.Items == nil || p.Pages == nil || *p.Pages < 0 {
+			return nil, fmt.Errorf("page %d: no items array or page count", page)
+		}
+		items, pages := *p.Items, *p.Pages
+		switch {
+		case len(items) == 0 && page == 1 && pages <= 1:
+			// sub2api has no accounts; it may report zero pages or one.
+			return out, nil
+		case len(items) == 0:
+			return nil, fmt.Errorf("page %d of %d is empty", page, pages)
+		case page > pages:
+			return nil, fmt.Errorf("page %d has accounts but the listing reports %d pages", page, pages)
+		}
+		for _, a := range items {
 			if !seen[a.ID] {
 				seen[a.ID] = true
 				out = append(out, a)
 			}
 		}
-		if page >= p.Pages || len(p.Items) == 0 {
+		if page == pages {
 			return out, nil
 		}
 	}

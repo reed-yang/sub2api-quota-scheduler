@@ -418,14 +418,16 @@ window.
   address); only your labels do. The file holds no secrets but does show
   your usage, so serve it only on a private network.
 - The file is replaced atomically (temporary file in the same directory, mode
-  0644, rename) after a run that succeeds. A run that fails, for example on
-  a policy account missing from sub2api, leaves the previous file in place,
-  so its age shows that the data stopped updating. If listing the
-  accounts or writing the file fails, the run prints `export: <error>` to
-  stderr and keeps the previous file; its decision, writes and exit status are
-  the same as without the export. A failed listing is reported by page, HTTP
-  status and sub2api code, or an error category such as `timed out`, never
-  with sub2api's message, which can name accounts.
+  0644, rename) after a run that succeeds. A run that fails, for example on a
+  policy account missing from sub2api, leaves the previous file in place, so
+  its age shows that the data stopped updating. If listing the accounts or
+  writing the file fails, the run prints `export: <error>` to stderr and keeps
+  the previous file; its decision, writes and exit status are the same as
+  without the export. A page that lacks its items or page count, or
+  contradicts the page count, fails the listing rather than ending it, so a
+  partial listing never replaces the file. A failed listing is reported by
+  page, HTTP status and sub2api code, or an error category such as a timeout,
+  never with sub2api's message, which can name accounts.
 
 The result looks like this:
 

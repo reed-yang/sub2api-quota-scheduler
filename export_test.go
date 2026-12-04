@@ -158,6 +158,62 @@ func TestListAllAccountsPaginates(t *testing.T) {
 	}
 }
 
+// pagedServer answers the unscoped account listing with the body given for
+// each page number.
+func pagedServer(t *testing.T, pages map[string]string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := pages[r.URL.Query().Get("page")]
+		if !ok {
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"code":400,"message":"bad page"}`))
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+}
+
+// A page that lacks its data, items or page count, or contradicts the page
+// count reported so far, fails the listing instead of ending it early.
+func TestListAllAccountsRejectsMalformedPages(t *testing.T) {
+	first := `{"code":0,"data":{"items":[{"id":1}],"total":150,"page":1,"page_size":100,"pages":2}}`
+	cases := map[string]map[string]string{
+		"second page data null":    {"1": first, "2": `{"code":0,"data":null}`},
+		"second page without data": {"1": first, "2": `{"code":0}`},
+		"items null":               {"1": first, "2": `{"code":0,"data":{"items":null,"pages":2}}`},
+		"items missing":            {"1": first, "2": `{"code":0,"data":{"pages":2}}`},
+		"pages missing":            {"1": first, "2": `{"code":0,"data":{"items":[{"id":2}]}}`},
+		"empty middle page":        {"1": `{"code":0,"data":{"items":[{"id":1}],"pages":3}}`, "2": `{"code":0,"data":{"items":[],"pages":3}}`},
+		"page count shrank":        {"1": first, "2": `{"code":0,"data":{"items":[{"id":2}],"pages":1}}`},
+		"first page data null":     {"1": `{"code":0,"data":null}`},
+		"first page reports more":  {"1": `{"code":0,"data":{"items":[],"pages":2}}`},
+		"items without page count": {"1": `{"code":0,"data":{"items":[{"id":1}],"pages":0}}`},
+		"negative page count":      {"1": `{"code":0,"data":{"items":[],"pages":-1}}`},
+	}
+	for name, pages := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := pagedServer(t, pages)
+			defer srv.Close()
+			accts, err := NewAdminClient(srv.URL, "k").ListAllAccounts(context.Background())
+			if err == nil {
+				t.Fatalf("listing succeeded with %+v; want an error", accts)
+			}
+		})
+	}
+}
+
+// An empty listing is valid whether sub2api reports zero pages or one.
+func TestListAllAccountsEmpty(t *testing.T) {
+	for _, pages := range []string{"0", "1"} {
+		srv := pagedServer(t, map[string]string{"1": `{"code":0,"data":{"items":[],"total":0,"page":1,"page_size":100,"pages":` + pages + `}}`})
+		accts, err := NewAdminClient(srv.URL, "k").ListAllAccounts(context.Background())
+		srv.Close()
+		if err != nil || len(accts) != 0 {
+			t.Fatalf("pages %s: accounts %+v err %v, want an empty listing", pages, accts, err)
+		}
+	}
+}
+
 func exportRunConfig(path string) *Config {
 	cfg := testConfig()
 	cfg.Accounts = append(cfg.Accounts[4:], AccountPolicy{ID: 9, Name: "relay", Kind: "relay"})
@@ -284,6 +340,7 @@ func TestExportFailureKeepsRunResult(t *testing.T) {
 		status               int
 	}{
 		{"server error", `{"code":500,"message":"account ` + exportSecret + ` failed"}`, "page 2: status 500 code 500", 500},
+		{"page without data", `{"code":0,"message":"success","data":null}`, "page 2: ", 200},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

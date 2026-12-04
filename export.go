@@ -152,15 +152,16 @@ func WriteUsageExport(path string, e UsageExport) (err error) {
 }
 
 // exportUsage lists every account and writes the export for the configured
-// ones. Errors carry no account names and no text from sub2api's responses:
+// ones, keeping only windows that have not reset by clock's time after the
+// listing: the run before it can take minutes. Errors carry no account names and no text from sub2api's responses:
 // a failed listing reports the page and its HTTP status and code, or an error
 // category.
-func exportUsage(cfg *Config, client *AdminClient, stateDir string, now time.Time) error {
+func exportUsage(cfg *Config, client *AdminClient, stateDir string, clock func() time.Time) error {
 	ctx, cancel := context.WithTimeout(context.Background(), exportTimeout)
 	defer cancel()
 	accounts, err := client.ListAllAccounts(ctx)
 	if err != nil {
 		return fmt.Errorf("list accounts: %w", err)
 	}
-	return WriteUsageExport(cfg.Export.ResolvedPath(stateDir), BuildUsageExport(accounts, *cfg.Export, now))
+	return WriteUsageExport(cfg.Export.ResolvedPath(stateDir), BuildUsageExport(accounts, *cfg.Export, clock()))
 }

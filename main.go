@@ -63,12 +63,16 @@ func command(name string, args []string) error {
 	if *stateDir == "" {
 		return errors.New("state directory required (--state-dir or $STATE_DIRECTORY)")
 	}
-	now := time.Now()
+	start := time.Now()
+	now := start
 	if *nowFlag != "" {
 		if now, err = time.Parse(time.RFC3339, *nowFlag); err != nil {
 			return err
 		}
 	}
+	// The export reads the time again after its listing; this clock advances
+	// from now, the overridden time included, as the wall clock does.
+	clock := func() time.Time { return now.Add(time.Since(start)) }
 	refreshKeys := map[int64]string{}
 	for _, a := range cfg.Accounts {
 		if a.RefreshKeyEnv != "" {
@@ -79,7 +83,7 @@ func command(name string, args []string) error {
 	// loopback reads and writes need.
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
-	d, err := runCommand(ctx, name, cfg, NewAdminClient(cfg.BaseURL, key), refreshKeys, *stateDir, now, os.Stderr)
+	d, err := runCommand(ctx, name, cfg, NewAdminClient(cfg.BaseURL, key), refreshKeys, *stateDir, now, clock, os.Stderr)
 	if err != nil {
 		return err
 	}
@@ -88,15 +92,16 @@ func command(name string, args []string) error {
 	return nil
 }
 
-// runCommand performs one run or plan. For a run with an export block that
-// succeeded it then writes the usage export; a failed run leaves the previous
-// export in place. An export failure is reported to stderr and changes
-// neither the decision nor the returned error.
-func runCommand(ctx context.Context, name string, cfg *Config, client *AdminClient, refreshKeys map[int64]string, stateDir string, now time.Time, stderr io.Writer) (Decision, error) {
+// runCommand performs one run or plan at now. For a run with an export block
+// that succeeded it then writes the usage export, judging windows at clock's
+// time once the accounts are listed; a failed run leaves the previous export
+// in place. An export failure is reported to stderr and changes neither the
+// decision nor the returned error.
+func runCommand(ctx context.Context, name string, cfg *Config, client *AdminClient, refreshKeys map[int64]string, stateDir string, now time.Time, clock func() time.Time, stderr io.Writer) (Decision, error) {
 	write := name == "run" && cfg.Mode == "apply"
 	d, err := runOnce(ctx, cfg, client, refreshKeys, stateDir, write, now)
 	if err == nil && name == "run" && cfg.Export != nil {
-		if xerr := exportUsage(cfg, client, stateDir, now); xerr != nil {
+		if xerr := exportUsage(cfg, client, stateDir, clock); xerr != nil {
 			fmt.Fprintln(stderr, "export:", xerr)
 		}
 	}

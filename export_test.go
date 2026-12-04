@@ -290,7 +290,7 @@ func TestRunWritesExport(t *testing.T) {
 				path = want
 			}
 			var stderr bytes.Buffer
-			if _, err := runCommand(context.Background(), "run", exportRunConfig(path), NewAdminClient(srv.URL, "k"), nil, dir, now, &stderr); err != nil {
+			if _, err := runCommand(context.Background(), "run", exportRunConfig(path), NewAdminClient(srv.URL, "k"), nil, dir, now, at(now), &stderr); err != nil {
 				t.Fatal(err)
 			}
 			if stderr.Len() != 0 {
@@ -320,7 +320,7 @@ func TestPlanDoesNotWriteExport(t *testing.T) {
 	defer srv.Close()
 	dir := t.TempDir()
 	now := time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC)
-	if _, err := runCommand(context.Background(), "plan", exportRunConfig("usage.json"), NewAdminClient(srv.URL, "k"), nil, dir, now, &bytes.Buffer{}); err != nil {
+	if _, err := runCommand(context.Background(), "plan", exportRunConfig("usage.json"), NewAdminClient(srv.URL, "k"), nil, dir, now, at(now), &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "usage.json")); !os.IsNotExist(err) {
@@ -339,7 +339,7 @@ func TestRunWithoutExportBlockMakesNoExportRequest(t *testing.T) {
 	dir := t.TempDir()
 	cfg := exportRunConfig("usage.json")
 	cfg.Export = nil
-	if _, err := runCommand(context.Background(), "run", cfg, NewAdminClient(srv.URL, "k"), nil, dir, time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC), &bytes.Buffer{}); err != nil {
+	if _, err := runCommand(context.Background(), "run", cfg, NewAdminClient(srv.URL, "k"), nil, dir, time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC), at(time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC)), &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	if unscopedListings(rec) != 0 {
@@ -347,6 +347,32 @@ func TestRunWithoutExportBlockMakesNoExportRequest(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "usage.json")); !os.IsNotExist(err) {
 		t.Fatalf("run without export wrote a file: %v", err)
+	}
+}
+
+// at returns a clock that always reads t.
+func at(t time.Time) func() time.Time { return func() time.Time { return t } }
+
+// The export judges each window at the time it lists the accounts, not at the
+// start of the run, whose probes and refreshes can take minutes.
+func TestExportJudgesWindowsWhenListed(t *testing.T) {
+	now := time.Date(2026, 9, 4, 0, 22, 0, 0, time.UTC)
+	var rec []recorded
+	// Account 1's window resets one second into the run.
+	srv := newServerWithReset(t, &rec, now.Add(time.Second).Unix())
+	defer srv.Close()
+	dir := t.TempDir()
+	var stderr bytes.Buffer
+	if _, err := runCommand(context.Background(), "run", exportRunConfig("usage.json"), NewAdminClient(srv.URL, "k"), nil, dir, now, at(now.Add(1200*time.Millisecond)), &stderr); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "usage.json"))
+	if err != nil {
+		t.Fatalf("%v (stderr %s)", err, stderr.String())
+	}
+	var e UsageExport
+	if err := json.Unmarshal(raw, &e); err != nil || e.Accounts[0].ID != "sub2api-1" || len(e.Accounts[0].Windows) != 0 {
+		t.Fatalf("usage.json %s (err %v); want sub2api-1 without its expired window", raw, err)
 	}
 }
 
@@ -397,10 +423,10 @@ func TestExportFailureKeepsRunResult(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stderr bytes.Buffer
-			dWith, errWith := runCommand(context.Background(), "run", exportRunConfig("usage.json"), NewAdminClient(srv.URL, "k"), nil, withDir, now, &stderr)
+			dWith, errWith := runCommand(context.Background(), "run", exportRunConfig("usage.json"), NewAdminClient(srv.URL, "k"), nil, withDir, now, at(now), &stderr)
 			without := exportRunConfig("usage.json")
 			without.Export = nil
-			dWithout, errWithout := runCommand(context.Background(), "run", without, NewAdminClient(srv.URL, "k"), nil, withoutDir, now, &bytes.Buffer{})
+			dWithout, errWithout := runCommand(context.Background(), "run", without, NewAdminClient(srv.URL, "k"), nil, withoutDir, now, at(now), &bytes.Buffer{})
 
 			if errWith != nil || errWithout != nil {
 				t.Fatalf("run errors: with export %v, without %v", errWith, errWithout)
@@ -452,10 +478,10 @@ func TestFailedRunKeepsExport(t *testing.T) {
 		cfg.Accounts = append(cfg.Accounts, AccountPolicy{ID: 77, Name: "missing", Kind: "subscription"})
 		return cfg
 	}
-	_, errWith := runCommand(context.Background(), "run", missing(exportRunConfig("usage.json")), NewAdminClient(srv.URL, "k"), nil, withDir, now, &bytes.Buffer{})
+	_, errWith := runCommand(context.Background(), "run", missing(exportRunConfig("usage.json")), NewAdminClient(srv.URL, "k"), nil, withDir, now, at(now), &bytes.Buffer{})
 	without := missing(exportRunConfig("usage.json"))
 	without.Export = nil
-	_, errWithout := runCommand(context.Background(), "run", without, NewAdminClient(srv.URL, "k"), nil, withoutDir, now, &bytes.Buffer{})
+	_, errWithout := runCommand(context.Background(), "run", without, NewAdminClient(srv.URL, "k"), nil, withoutDir, now, at(now), &bytes.Buffer{})
 	if errWith == nil || errWithout == nil || errWith.Error() != errWithout.Error() {
 		t.Fatalf("run error with export %v, without %v; want the same policy error", errWith, errWithout)
 	}

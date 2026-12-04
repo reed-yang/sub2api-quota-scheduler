@@ -413,8 +413,9 @@ window.
   and `resetsAt` is UTC RFC 3339 with fractional seconds when the reset has
   them, so a reader's thresholds compare against the values sub2api stored.
 - An account that is not active and schedulable, lacks either value, has a
-  reset in the past, or is missing from sub2api gets `"windows": []`, so a
-  reader sees no data rather than 0% used.
+  reset that has passed by the time the accounts are listed, or is missing
+  from sub2api gets `"windows": []`, so a reader sees no data rather than 0%
+  used.
 - sub2api account names never appear in the file (one can be an email
   address); only your labels do. The file holds no secrets but does show
   your usage, so serve it only on a private network.

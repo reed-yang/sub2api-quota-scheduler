@@ -108,6 +108,47 @@ func TestBuildUsageExportClampsUsedPercent(t *testing.T) {
 	}
 }
 
+// A reader applies exact thresholds (at least 30 points unused, a reset at
+// most 24 hours away), so the export must not round either value toward them.
+func TestBuildUsageExportKeepsExactUsedPercent(t *testing.T) {
+	reset := float64(exportNow.Add(48 * time.Hour).Unix())
+	utilization := 0.65004
+	accounts := []APIAccount{
+		{ID: 1, Platform: "anthropic", Status: "active", Schedulable: true, Extra: map[string]any{
+			"passive_usage_7d_utilization": utilization, "passive_usage_7d_reset": reset}},
+		{ID: 3, Platform: "openai", Status: "active", Schedulable: true, Extra: map[string]any{
+			"codex_7d_used_percent": 70.004, "codex_7d_reset_at": exportNow.Add(48 * time.Hour).Format(time.RFC3339)}},
+	}
+	cfg := ExportConfig{Path: "usage.json", Accounts: []ExportAccount{{ID: 1, Label: "my-sub"}, {ID: 3, Label: "taco-lab"}}}
+	var back UsageExport
+	if err := json.Unmarshal([]byte(mustJSON(t, BuildUsageExport(accounts, cfg, exportNow))), &back); err != nil {
+		t.Fatal(err)
+	}
+	if got := back.Accounts[0].Windows[0].UsedPercent; got != utilization*100 || 95-got >= 30 {
+		t.Fatalf("utilization 0.65004 exported as %v; 95 minus it must stay below 30", got)
+	}
+	if got := back.Accounts[1].Windows[0].UsedPercent; got != 70.004 || 100-got >= 30 {
+		t.Fatalf("used 70.004 exported as %v; 100 minus it must stay below 30", got)
+	}
+}
+
+func TestBuildUsageExportKeepsFractionalReset(t *testing.T) {
+	reset := exportNow.Add(24*time.Hour + 500*time.Millisecond)
+	accounts := []APIAccount{
+		{ID: 8, Platform: "anthropic", Status: "active", Schedulable: true, Extra: map[string]any{
+			"passive_usage_7d_utilization": 0.09, "passive_usage_7d_reset": float64(reset.UnixMilli()) / 1000}},
+		{ID: 3, Platform: "openai", Status: "active", Schedulable: true, Extra: map[string]any{
+			"codex_7d_used_percent": float64(35), "codex_7d_reset_at": reset.In(time.FixedZone("CST", 8*3600)).Format(time.RFC3339Nano)}},
+	}
+	cfg := ExportConfig{Path: "usage.json", Accounts: []ExportAccount{{ID: 8, Label: "my-team"}, {ID: 3, Label: "taco-lab"}}}
+	e := BuildUsageExport(accounts, cfg, exportNow)
+	for _, a := range e.Accounts {
+		if len(a.Windows) != 1 || a.Windows[0].ResetsAt != "2026-12-05T05:00:00.5Z" {
+			t.Fatalf("%s: windows %+v, want resetsAt 2026-12-05T05:00:00.5Z", a.ID, a.Windows)
+		}
+	}
+}
+
 func TestBuildUsageExportNeverUsesAccountName(t *testing.T) {
 	accounts := []APIAccount{{ID: 2, Name: "someone@example.com", Platform: "openai", Status: "active", Schedulable: true, Extra: map[string]any{
 		"codex_7d_used_percent": float64(12), "codex_7d_reset_at": exportNow.Add(time.Hour).Format(time.RFC3339)}}}

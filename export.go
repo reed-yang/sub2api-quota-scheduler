@@ -78,8 +78,10 @@ func BuildUsageExport(accounts []APIAccount, cfg ExportConfig, now time.Time) Us
 			if used, reset, ok := weeklyWindow(a); ok && reset.After(now) {
 				entry.Windows = append(entry.Windows, UsageExportWindow{
 					ID: "7d", Kind: "weekly", Label: "7-day",
-					UsedPercent: math.Round(math.Min(math.Max(used, 0), 100)*100) / 100,
-					ResetsAt:    reset.UTC().Format(time.RFC3339),
+					// Neither value is rounded: readers compare them with exact
+					// thresholds, which rounding could move them across.
+					UsedPercent: math.Min(math.Max(used, 0), 100),
+					ResetsAt:    reset.UTC().Format(time.RFC3339Nano),
 				})
 			}
 		}
@@ -100,7 +102,8 @@ func weeklyWindow(a APIAccount) (used float64, reset time.Time, ok bool) {
 		if !okU || !okR || !finite(u) || !finite(r) || r <= 0 {
 			return 0, time.Time{}, false
 		}
-		return u * 100, time.Unix(int64(r), 0), true
+		sec, frac := math.Modf(r)
+		return u * 100, time.Unix(int64(sec), int64(math.Round(frac*1e9))), true
 	case "openai":
 		u, okU := toFloat(a.Extra["codex_7d_used_percent"])
 		s, okS := a.Extra["codex_7d_reset_at"].(string)

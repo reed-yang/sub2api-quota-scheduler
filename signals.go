@@ -21,6 +21,33 @@ type Forecast struct {
 	Source    string    `json:"source"`
 	Confirmed bool      `json:"confirmed"`
 }
+
+// The scheduler unit can reach loopback only. This command runs without any
+// account credentials and publishes only the normalized public forecast.
+func signalCommand() error {
+	state, run := os.Getenv("STATE_DIRECTORY"), os.Getenv("RUNTIME_DIRECTORY")
+	if state == "" || run == "" {
+		return fmt.Errorf("missing signal directories")
+	}
+	f := pollForecast(context.Background(), state, time.Now().UTC())
+	if f == nil {
+		return fmt.Errorf("no current forecast")
+	}
+	path := filepath.Join(run, "forecast.json")
+	if err := saveJSON(path, f); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0644)
+}
+
+func localForecast(path string, now time.Time) *Forecast {
+	var f Forecast
+	if loadJSON(path, &f) != nil || f.P24 < 0 || f.P48 < f.P24 || f.P48 > 1 || f.Last.IsZero() || now.Sub(f.Checked) > 45*time.Minute || f.Checked.After(now.Add(time.Minute)) {
+		return nil
+	}
+	return &f
+}
+
 type pollState struct {
 	Forecast                 *Forecast
 	Next                     time.Time

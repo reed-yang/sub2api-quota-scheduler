@@ -46,6 +46,16 @@ func TestSeparatePlans(t *testing.T) {
 	}
 }
 
+func TestLocalForecast(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "forecast.json")
+	if err := saveJSON(path, Forecast{P24: 0.2, P48: 0.4, Last: testNow.Add(-weekly), Checked: testNow}); err != nil {
+		t.Fatal(err)
+	}
+	if localForecast(path, testNow) == nil || localForecast(path, testNow.Add(time.Hour)) != nil {
+		t.Fatal("forecast freshness")
+	}
+}
+
 func TestSignalsAndHealth(t *testing.T) {
 	cfg := testConfig()
 	cfg.forecast = &Forecast{P24: 0.5, P48: 0.8}

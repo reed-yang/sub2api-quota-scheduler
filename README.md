@@ -635,6 +635,12 @@ or stale data confers no ranking bonus. The export keeps T3 version 1 and
 adds `schemaVersion` 2, `groups`, `signals` and `alerts`. The quota window
 records the real duration, including 30-day Codex windows.
 
+For the loopback-only systemd scheduler, install
+`deploy/sub2api-quota-signals.service` in /etc/systemd/system and
+`deploy/signals.conf` in the scheduler unit's drop-in directory. This
+oneshot fetches the public forecast with no credential environment and
+passes it to the scheduler in a cache file. It needs no separate timer.
+
 For relay-sync, replace the single target with `links`, each containing
 `source_id`, `target_id` and `platform` (anthropic or openai). Keep
 `probe_exempt` and a finite `window_max_age_hours` on relay targets.

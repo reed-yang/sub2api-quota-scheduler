@@ -1,0 +1,15 @@
+[Unit]
+Description=Fetch public Codex quota forecast without account credentials
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=sub2api-quota-signals
+RuntimeDirectory=sub2api-quota-signals
+RuntimeDirectoryPreserve=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+ExecStart=/opt/sub2api-quota-scheduler/sub2api-quota-scheduler signals

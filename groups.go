@@ -116,7 +116,11 @@ func runGroups(ctx context.Context, name string, cfg *Config, c *AdminClient, ke
 		g.logDir = dir
 		if name == "run" && g.Signals {
 			if report.Signals == nil {
-				report.Signals = pollForecast(ctx, dir, now)
+				if path := os.Getenv("QUOTA_FORECAST_FILE"); path != "" {
+					report.Signals = localForecast(path, now)
+				} else {
+					report.Signals = pollForecast(ctx, dir, now)
+				}
 			}
 			g.forecast = report.Signals
 			refreshCredits(ctx, c, g, dir, now)

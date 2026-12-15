@@ -12,7 +12,7 @@ import (
 )
 
 // version is overridden at release time via -ldflags "-X main.version=...".
-var version = "0.6.0"
+var version = "0.6.1"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -20,6 +20,11 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "signals":
+		if err := signalCommand(); err != nil {
+			fmt.Fprintln(os.Stderr, "signals:", err)
+			os.Exit(1)
+		}
 	case "version":
 		fmt.Println("sub2api-quota-scheduler " + version)
 	case "run", "plan":
@@ -39,6 +44,7 @@ func main() {
 }
 
 func usage() {
+	fmt.Fprintln(os.Stderr, "       sub2api-quota-scheduler signals (requires STATE_DIRECTORY and RUNTIME_DIRECTORY)")
 	fmt.Fprintln(os.Stderr, "usage: sub2api-quota-scheduler run|plan --config <path> [--state-dir <dir>] [--now RFC3339]")
 	fmt.Fprintln(os.Stderr, "       sub2api-quota-scheduler relay-sync --config <path> [--state-dir <dir>]")
 	fmt.Fprintln(os.Stderr, "       sub2api-quota-scheduler version")

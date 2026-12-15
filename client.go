@@ -16,6 +16,11 @@ import (
 
 // APIAccount is the subset of the admin account DTO the scheduler reads.
 type APIAccount struct {
+	RateReset     string         `json:"rate_limit_reset_at"`
+	TempOff       string         `json:"temp_unschedulable_until"`
+	Overload      string         `json:"overload_until"`
+	SessionEnd    string         `json:"session_window_end"`
+	ErrorMessage  string         `json:"error_message"`
 	ID            int64          `json:"id"`
 	Name          string         `json:"name"`
 	Platform      string         `json:"platform"`
@@ -88,6 +93,7 @@ func (c *AdminClient) do(ctx context.Context, method, path string, body any, out
 		return err
 	}
 	req.Header.Set("x-api-key", c.APIKey)
+	req.Header.Set("User-Agent", "sub2api-quota-scheduler")
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -409,6 +415,12 @@ func SnapshotsFromAPI(cfg *Config, accounts []APIAccount, now time.Time) []Accou
 			}
 		}
 		s.Win7d = NormalizeWindow(a.Extra["passive_usage_7d_utilization"], a.Extra["passive_usage_7d_reset"], a.Extra["passive_usage_sampled_at"], now)
+		if a.Platform == "openai" {
+			s.Win7d = codexWindow(a, "7d", now)
+			s.Academic = p.Plan == "sci"
+			s.GPT = true
+		}
+		s.Health = health(a, now)
 		s.WinFable = NormalizeWindow(a.Extra["passive_usage_7d_oi_utilization"], a.Extra["passive_usage_7d_oi_reset"], a.Extra["passive_usage_sampled_at"], now)
 		out = append(out, s)
 	}

@@ -32,6 +32,7 @@ import (
 
 // RelaySyncConfig is the on-disk configuration of the relay-sync command.
 type RelaySyncConfig struct {
+	Links []RelayLink `json:"links,omitempty"`
 	// UpstreamBaseURL is the other sub2api instance, e.g. https://gateway.example.com.
 	UpstreamBaseURL string `json:"upstream_base_url"`
 	// The upstream admin credentials are read from these environment
@@ -93,6 +94,15 @@ func LoadRelaySyncConfig(path string) (*RelaySyncConfig, error) {
 		return nil, errors.New("upstream_base_url is required")
 	case cfg.UpstreamEmailEnv == "" || cfg.UpstreamPasswordEnv == "":
 		return nil, errors.New("upstream_email_env and upstream_password_env are required")
+	case len(cfg.Links) > 0:
+		if cfg.LocalBaseURL == cfg.UpstreamBaseURL {
+			return nil, errors.New("relay endpoints must differ")
+		}
+		for _, l := range cfg.Links {
+			if l.Source <= 0 || l.Target <= 0 || (l.Platform != "anthropic" && l.Platform != "openai") {
+				return nil, errors.New("invalid relay link")
+			}
+		}
 	case cfg.TargetAccountID <= 0:
 		return nil, errors.New("target_account_id must be positive")
 	case cfg.MaxSampleAgeHours < 0:
@@ -139,19 +149,21 @@ func verifySchedulerTarget(path string, id int64) error {
 	if err != nil {
 		return fmt.Errorf("read scheduler config %s: %w", path, err)
 	}
-	for _, a := range cfg.Accounts {
-		if a.ID != id {
-			continue
+	for _, g := range cfg.groups() {
+		for _, a := range g.Accounts {
+			if a.ID != id {
+				continue
+			}
+			switch {
+			case a.Kind != "subscription":
+				return fmt.Errorf("scheduler config %s lists account %d as kind %q, and only kind \"subscription\" is ranked by its window", path, id, a.Kind)
+			case a.WindowMaxAgeHours <= 0:
+				return fmt.Errorf("scheduler config %s sets no window_max_age_hours on account %d, so a stalled sync would never age out", path, id)
+			case !a.ProbeExempt:
+				return fmt.Errorf("scheduler config %s does not set probe_exempt on account %d, whose window this sync owns", path, id)
+			}
+			return nil
 		}
-		switch {
-		case a.Kind != "subscription":
-			return fmt.Errorf("scheduler config %s lists account %d as kind %q, and only kind \"subscription\" is ranked by its window", path, id, a.Kind)
-		case a.WindowMaxAgeHours <= 0:
-			return fmt.Errorf("scheduler config %s sets no window_max_age_hours on account %d, so a stalled sync would never age out", path, id)
-		case !a.ProbeExempt:
-			return fmt.Errorf("scheduler config %s does not set probe_exempt on account %d, whose window this sync owns", path, id)
-		}
-		return nil
 	}
 	return fmt.Errorf("scheduler config %s has no account %d", path, id)
 }
@@ -494,7 +506,7 @@ func relaySyncCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	if path := cfg.SchedulerConfig(); path != "" {
+	if path := cfg.SchedulerConfig(); path != "" && len(cfg.Links) == 0 {
 		if err := verifySchedulerTarget(path, cfg.TargetAccountID); err != nil {
 			return err
 		}
@@ -508,6 +520,9 @@ func relaySyncCommand(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
+	if len(cfg.Links) > 0 {
+		return syncLinks(ctx, cfg, NewUpstreamClient(cfg.UpstreamBaseURL, filepath.Join(*stateDir, "relay-sync-token.json")), NewAdminClient(cfg.LocalBaseURL, key), *stateDir, time.Now().UTC())
+	}
 	res, err := relaySync(ctx, cfg, NewUpstreamClient(cfg.UpstreamBaseURL, filepath.Join(*stateDir, "relay-sync-token.json")), NewAdminClient(cfg.LocalBaseURL, key), time.Now())
 	if errors.Is(err, errNoFreshUpstreamWindow) {
 		// An idle upstream is the expected steady state between its own

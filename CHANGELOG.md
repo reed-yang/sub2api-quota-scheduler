@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-15
+
+- Add independent group policies and demote exhausted or unhealthy accounts.
+- Add read-only Codex credit snapshots, reset forecasts, explicit relay links
+  and a backward-compatible usage export with pool and credit events.
+- Add an optional local PostgreSQL adapter for error spikes, audit ownership,
+  demand and reversible daily caps on explicitly configured external keys.
+
 ## [0.5.1] - 2026-12-04
 
 ### Added

@@ -157,9 +157,10 @@ func TestFinalWindowPriorityBoundaries(t *testing.T) {
 		status      string
 		wantFirst   bool
 	}{
-		{"five hours", 5 * time.Hour, 99, WindowKnown, true, "active", true},
+		{"five hours", 5 * time.Hour, 98, WindowKnown, true, "active", true},
+		{"exhaustion threshold", time.Hour, 99, WindowKnown, true, "active", false},
 		{"just outside", 5*time.Hour + time.Second, 99, WindowKnown, true, "active", false},
-		{"almost reset", time.Second, 99.9, WindowKnown, true, "active", true},
+		{"almost reset", time.Second, 98.9, WindowKnown, true, "active", true},
 		{"at reset", 0, 99, WindowKnown, true, "active", false},
 		{"past reset", -time.Second, 99, WindowKnown, true, "active", false},
 		{"exhausted", time.Hour, 100, WindowKnown, true, "active", false},
@@ -197,7 +198,7 @@ func TestFinalWindowOutranksPressureAndHysteresis(t *testing.T) {
 	wins := liveWindows()
 	wins[11] = [2]Window{known(0, testNow.Add(6*time.Hour)), {State: WindowUnknown}}
 	wins[4] = [2]Window{known(0, testNow.Add(5*time.Hour)), {State: WindowUnknown}}
-	wins[8] = [2]Window{known(99, testNow.Add(4*time.Hour)), known(100, testNow.Add(4*time.Hour))}
+	wins[8] = [2]Window{known(98, testNow.Add(4*time.Hour)), known(100, testNow.Add(4*time.Hour))}
 	d, err := Evaluate(cfg, snaps(cfg, wins, livePriorities()), GroupRouting{}, State{LastOrder: []int64{11, 4, 8, 9, 1}}, testNow)
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +261,7 @@ func TestDrainConsumesUnreservedRemainderWithFableExhausted(t *testing.T) {
 func TestDrainContinuesBelowEntryThresholdButDoesNotRestart(t *testing.T) {
 	cfg := drainConfig()
 	wins := liveWindows()
-	wins[8] = [2]Window{known(99, testNow.Add(3*time.Hour)), known(99, testNow.Add(3*time.Hour))}
+	wins[8] = [2]Window{known(98, testNow.Add(3*time.Hour)), known(99, testNow.Add(3*time.Hour))}
 	live := snaps(cfg, wins, livePriorities())
 	d, err := Evaluate(cfg, live, GroupRouting{}, State{DrainAccountID: 8, DrainUntil: testNow.Add(3 * time.Hour).Unix()}, testNow)
 	if err != nil {
@@ -274,7 +275,12 @@ func TestDrainContinuesBelowEntryThresholdButDoesNotRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	if d.DrainAccount != 0 {
-		t.Fatalf("drain must not start for 1%% headroom, got %d", d.DrainAccount)
+		t.Fatalf("drain must not start for 2%% headroom, got %d", d.DrainAccount)
+	}
+	live[3].Win7d.UsedPercent = 99
+	d, err = Evaluate(cfg, live, GroupRouting{}, State{DrainAccountID: 8}, testNow)
+	if err != nil || d.DrainAccount != 0 || d.TargetOrder[len(d.TargetOrder)-1] != 8 {
+		t.Fatalf("exhaustion did not end the drain: %v %v", d, err)
 	}
 }
 

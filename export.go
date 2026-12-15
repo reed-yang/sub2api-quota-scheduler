@@ -29,12 +29,14 @@ type ExportAccount struct {
 
 // UsageExport is the document T3 Code reads from an HTTP usage source.
 type UsageExport struct {
+	*Report
 	Version  int                  `json:"version"`
 	Accounts []UsageExportAccount `json:"accounts"`
 }
 
 // UsageExportAccount is one account of a UsageExport.
 type UsageExportAccount struct {
+	*Details
 	ID                 string              `json:"id"`
 	Label              string              `json:"label"`
 	ProviderInstanceID string              `json:"providerInstanceId,omitempty"`
@@ -43,11 +45,13 @@ type UsageExportAccount struct {
 
 // UsageExportWindow is one quota window of an exported account.
 type UsageExportWindow struct {
-	ID          string  `json:"id"`
-	Kind        string  `json:"kind"`
-	Label       string  `json:"label"`
-	UsedPercent float64 `json:"usedPercent"`
-	ResetsAt    string  `json:"resetsAt"`
+	SampledAt   string      `json:"sampledAt,omitempty"`
+	State       WindowState `json:"state,omitempty"`
+	ID          string      `json:"id"`
+	Kind        string      `json:"kind"`
+	Label       string      `json:"label"`
+	UsedPercent float64     `json:"usedPercent"`
+	ResetsAt    string      `json:"resetsAt"`
 }
 
 // exportTimeout bounds the export independently of the run context, which
@@ -168,7 +172,12 @@ func exportUsage(cfg *Config, client *AdminClient, stateDir string, clock func()
 	if err != nil {
 		return fmt.Errorf("list accounts: %w", err)
 	}
-	return WriteUsageExport(path, BuildUsageExport(accounts, *cfg.Export, clock()))
+	now := clock()
+	out := BuildUsageExport(accounts, *cfg.Export, now)
+	if cfg.report != nil {
+		enrich(&out, cfg, accounts, now)
+	}
+	return WriteUsageExport(path, out)
 }
 
 // checkExportPath refuses an export path that names one of the files a run

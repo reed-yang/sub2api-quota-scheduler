@@ -12,7 +12,7 @@ import (
 )
 
 // version is overridden at release time via -ldflags "-X main.version=...".
-var version = "0.5.1"
+var version = "0.6.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -83,11 +83,15 @@ func command(name string, args []string) error {
 	// loopback reads and writes need.
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
-	d, err := runCommand(ctx, name, cfg, NewAdminClient(cfg.BaseURL, key), refreshKeys, *stateDir, now, clock, os.Stderr)
+	d, err := runGroups(ctx, name, cfg, NewAdminClient(cfg.BaseURL, key), refreshKeys, *stateDir, now, clock)
 	if err != nil {
 		return err
 	}
-	out, _ := json.Marshal(d)
+	var result any = d
+	if len(d) == 1 {
+		result = d[0]
+	}
+	out, _ := json.Marshal(result)
 	fmt.Println(string(out))
 	return nil
 }
@@ -170,7 +174,11 @@ func runOnce(ctx context.Context, cfg *Config, client *AdminClient, refreshKeys 
 	if err := SaveState(stateDir, d.State); err != nil {
 		return d, fmt.Errorf("save state: %w", err)
 	}
-	if err := AppendDecision(stateDir, d); err != nil {
+	logDir := cfg.logDir
+	if logDir == "" {
+		logDir = stateDir
+	}
+	if err := AppendDecision(logDir, d); err != nil {
 		return d, fmt.Errorf("append decision: %w", err)
 	}
 	return d, nil

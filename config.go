@@ -9,6 +9,8 @@ import (
 
 // AccountPolicy describes one policy account; slice order is the base precedence.
 type AccountPolicy struct {
+	Plan                string   `json:"plan,omitempty"`
+	WatchCredit         bool     `json:"watch_credit,omitempty"`
 	ID                  int64    `json:"id"`
 	Name                string   `json:"name"`
 	Kind                string   `json:"kind"` // "relay" or "subscription"
@@ -44,6 +46,15 @@ func (a AccountPolicy) skipsProbes() bool {
 
 // Config is the on-disk scheduler configuration.
 type Config struct {
+	AdditionalGroups           []Config `json:"additional_groups,omitempty"`
+	ExternalKeys               []int64  `json:"external_keys,omitempty"`
+	Floor                      float64  `json:"floor_percent,omitempty"`
+	DailyCap                   float64  `json:"external_daily_cap,omitempty"`
+	Signals                    bool     `json:"reset_signals,omitempty"`
+	metrics                    *Metrics
+	forecast                   *Forecast
+	logDir                     string
+	report                     *Report
 	BaseURL                    string  `json:"base_url"`
 	AdminKeyEnv                string  `json:"admin_key_env"`
 	Mode                       string  `json:"mode"`
@@ -82,6 +93,28 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	cfg.applyDefaults()
+	seen := map[int64]bool{cfg.GroupID: true}
+	for i := range cfg.AdditionalGroups {
+		g := &cfg.AdditionalGroups[i]
+		if seen[g.GroupID] || len(g.AdditionalGroups) > 0 || g.Export != nil {
+			return nil, errors.New("duplicate group or nested groups/export")
+		}
+		seen[g.GroupID] = true
+		g.BaseURL, g.AdminKeyEnv = cfg.BaseURL, cfg.AdminKeyEnv
+		g.applyDefaults()
+		if err := g.validate(); err != nil {
+			return nil, err
+		}
+	}
+	owners := map[int64]int64{}
+	for _, g := range cfg.groups() {
+		for _, a := range g.Accounts {
+			if prior := owners[a.ID]; prior != 0 && prior != g.GroupID {
+				return nil, fmt.Errorf("account %d has global priority and cannot have two policy owners", a.ID)
+			}
+			owners[a.ID] = g.GroupID
+		}
+	}
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -128,8 +161,11 @@ func (c *Config) applyDefaults() {
 }
 
 func (c *Config) validate() error {
-	if c.Mode != "shadow" && c.Mode != "apply" {
-		return fmt.Errorf("mode must be shadow or apply, got %q", c.Mode)
+	if c.Mode != "shadow" && c.Mode != "plan" && c.Mode != "apply" {
+		return fmt.Errorf("mode must be shadow or apply (plan also accepted), got %q", c.Mode)
+	}
+	if c.Floor < 0 || c.DailyCap < 0 || (c.DailyCap > 0 && (c.Floor == 0 || len(c.ExternalKeys) == 0)) {
+		return errors.New("daily cap requires a positive floor and external keys")
 	}
 	if c.GroupID <= 0 {
 		return errors.New("group_id must be positive")

@@ -9,14 +9,16 @@ import (
 
 // AccountSnapshot is the live view of one policy account.
 type AccountSnapshot struct {
-	Policy      AccountPolicy
-	BaseIndex   int
-	Priority    int
-	Schedulable bool
-	Status      string
-	InGroup     bool
-	Win7d       Window
-	WinFable    Window
+	Health        string
+	GPT, Academic bool
+	Policy        AccountPolicy
+	BaseIndex     int
+	Priority      int
+	Schedulable   bool
+	Status        string
+	InGroup       bool
+	Win7d         Window
+	WinFable      Window
 }
 
 // GroupRouting is the live model routing of the policy group.
@@ -90,6 +92,8 @@ type Action struct {
 // AccountDecision is the per-account explanation in the decision log.
 // HoursToReset is null for windows without a deadline (idle, unknown).
 type AccountDecision struct {
+	Tier            string   `json:"tier"`
+	Health          string   `json:"health"`
 	ID              int64    `json:"id"`
 	Name            string   `json:"name"`
 	Kind            string   `json:"kind"`
@@ -143,7 +147,7 @@ func Evaluate(cfg *Config, snaps []AccountSnapshot, group GroupRouting, prev Sta
 	// Accounts whose window this run discarded as stale. They have no deadline
 	// now, which would otherwise read as "never sampled" and earn a probe.
 	downgraded := map[int64]bool{}
-	var finalWindow, urgent, normal []candidate
+	var finalWindow, urgent, normal, reserve, unhealthy []candidate
 	for i, a := range cfg.Accounts {
 		s := byID[a.ID]
 		s.BaseIndex = i
@@ -160,8 +164,20 @@ func Evaluate(cfg *Config, snaps []AccountSnapshot, group GroupRouting, prev Sta
 		ad := AccountDecision{ID: a.ID, Name: a.Name, Kind: a.Kind, Schedulable: s.Schedulable, Win7d: s.Win7d, WinFable: s.WinFable, Ceiling: ceiling, FableCeiling: fable, CurrentPriority: s.Priority}
 		d.Accounts = append(d.Accounts, ad)
 		c := candidate{snap: s, decision: &d.Accounts[len(d.Accounts)-1]}
+		c.decision.Health = s.Health
+		c.decision.Tier = "normal"
 		if a.Kind == "subscription" && s.Win7d.State != WindowUnknown {
 			c.decision.Headroom = ceiling - s.Win7d.UsedPercent
+		}
+		if s.unhealthy() {
+			c.decision.Tier = "unhealthy"
+			unhealthy = append(unhealthy, c)
+			continue
+		}
+		if a.EnforceCeiling && s.Win7d.State == WindowKnown && s.Win7d.UsedPercent >= ceiling {
+			c.decision.Tier = "reserve"
+			reserve = append(reserve, c)
+			continue
 		}
 		if a.Kind == "subscription" && s.Win7d.HasDeadline() {
 			hours := s.Win7d.HoursToReset(now)
@@ -171,12 +187,17 @@ func Evaluate(cfg *Config, snaps []AccountSnapshot, group GroupRouting, prev Sta
 				c.decision.Pressure = headroom / math.Max(hours, 1)
 				c.decision.Urgent = true
 				c.decision.FinalWindow = true
+				c.decision.Tier = "final"
 				finalWindow = append(finalWindow, c)
 				continue
 			}
 			if hours > 0 && hours <= cfg.LookaheadHours && headroom >= cfg.MinUrgentHeadroomPercent {
 				c.decision.Pressure = headroom / math.Max(hours, 1)
 				c.decision.Urgent = true
+				c.decision.Tier = "urgent"
+				if cfg.forecast != nil && s.GPT && !s.Academic {
+					c.decision.Pressure *= 1 + cfg.forecast.P48
+				}
 				urgent = append(urgent, c)
 				continue
 			}
@@ -195,13 +216,20 @@ func Evaluate(cfg *Config, snaps []AccountSnapshot, group GroupRouting, prev Sta
 		return a.snap.BaseIndex < b.snap.BaseIndex
 	})
 	sortUrgent(urgent, prev.LastOrder, cfg.HysteresisRatio)
+	if cfg.forecast != nil && cfg.forecast.P24 >= 0.5 {
+		sort.SliceStable(normal, func(i, j int) bool { return normal[i].snap.Academic && !normal[j].snap.Academic })
+	}
 	ordered := append(append(finalWindow, urgent...), normal...)
+	ordered = append(append(ordered, reserve...), unhealthy...)
 	for pos, c := range ordered {
 		target := pos + 1
 		c.decision.TargetPriority = target
 		d.TargetOrder = append(d.TargetOrder, c.snap.Policy.ID)
 		if c.snap.Priority != target {
 			reason := "base order"
+			if c.decision.Tier == "unhealthy" || c.decision.Tier == "reserve" {
+				reason = c.decision.Tier
+			}
 			if c.decision.FinalWindow {
 				reason = fmt.Sprintf("final 5h: headroom %.1f%%, reset in %.1fh", c.decision.Headroom, *c.decision.HoursToReset)
 			} else if c.decision.Urgent {
@@ -442,7 +470,7 @@ func selectDrainTarget(cfg *Config, d *Decision, byID map[int64]AccountSnapshot,
 			continue
 		}
 		s := byID[a.ID]
-		if !s.Schedulable || s.Status != "active" || !s.Win7d.HasDeadline() {
+		if !s.Schedulable || s.Status != "active" || s.unhealthy() || !s.Win7d.HasDeadline() {
 			continue
 		}
 		ceiling, _ := cfg.Ceiling(a)
@@ -531,11 +559,17 @@ func evaluateReserve(cfg *Config, d *Decision, s AccountSnapshot, ceiling float6
 		if s.Schedulable {
 			d.Actions = append(d.Actions, Action{Type: "set_schedulable", AccountID: id, Value: false, Reason: fmt.Sprintf("7d %.1f%% >= reserve ceiling %.0f%%, until %s", w.UsedPercent, ceiling, w.Reset.Format(time.RFC3339))})
 		}
-		d.State.DisabledUntil[id] = w.Reset.Unix()
+		if s.Schedulable || d.State.DisabledUntil[id] != 0 {
+			d.State.DisabledUntil[id] = w.Reset.Unix()
+		}
 		return
 	}
 	until, disabledByUs := d.State.DisabledUntil[id]
 	if !disabledByUs {
+		return
+	}
+	if cfg.Floor > 0 && (cfg.metrics == nil || !cfg.metrics.Owned[id]) {
+		d.Warnings = append(d.Warnings, fmt.Sprintf("account %d: no scheduler-owned disable in audit data; preserving current setting", id))
 		return
 	}
 	if now.Unix() >= until || w.State == WindowIdle || w.State == WindowEstimated {

@@ -617,3 +617,35 @@ gofmt -l . && go vet ./... && go test ./...
 
 [MIT](LICENSE). This project does not include or link any sub2api code; it
 talks to sub2api over its HTTP admin API.
+
+## Multi-group deployment (0.6)
+
+Keep the existing root policy and add an `additional_groups` array of policy
+objects. Each needs its own `group_id`, `accounts` and `mode`. Only `apply`
+writes priorities, routing or availability. `plan` and `shadow` log proposals.
+The root retains its state and each additional policy uses `group-<id>/`.
+Account priorities are global, so each account can have only one policy owner.
+Filter the shared decisions log by `group_id` and `mode`.
+
+Set `reset_signals` on an OpenAI policy and specify each account's `plan`
+(including `sci` and `relay`). Credit reads use GET at most hourly. Set
+`watch_credit` to flag a live credit as soon as usage reaches 50 percent.
+No credit is consumed. Forecast data comes from codex-reset.com. Missing
+or stale data confers no ranking bonus. The export keeps T3 version 1 and
+adds `schemaVersion` 2, `groups`, `signals` and `alerts`. The quota window
+records the real duration, including 30-day Codex windows.
+
+For relay-sync, replace the single target with `links`, each containing
+`source_id`, `target_id` and `platform` (anthropic or openai). Keep
+`probe_exempt` and a finite `window_max_age_hours` on relay targets.
+Only the local API key account receives additive metadata.
+
+Optional Linux integration assumes a local PostgreSQL database named
+`sub2api` and the standard installation paths. Install `deploy/pool.py`
+beside the binary and `deploy/pool.conf` as a scheduler unit drop-in.
+The adapter uses local postgres peer access for aggregates and conditional
+updates of `api_keys.rate_limit_1d`. Configure `external_keys` (numeric IDs),
+`external_daily_cap` (USD) and `floor_percent` per group. Below the floor
+only apply policies can tighten a limit. The previous limit is journaled
+under /var/lib/quota-pool and restored on recovery unless manually changed.
+Run `python3 /opt/sub2api-quota-scheduler/pool.py rollback` before uninstall.

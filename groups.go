@@ -37,6 +37,9 @@ func shortWindow(a APIAccount, now time.Time) Window {
 	return NormalizeWindow(a.Extra["session_window_utilization"], parseSampledAt(a.SessionEnd).Unix(), a.Extra["passive_usage_sampled_at"], now)
 }
 
+// relayHealthMaxAge bounds how long a relay-sync health verdict is trusted.
+const relayHealthMaxAge = 45 * time.Minute
+
 func health(a APIAccount, now time.Time) string {
 	return healthWithGrace(a, now, 0)
 }
@@ -62,7 +65,10 @@ func healthWithGrace(a APIAccount, now time.Time, grace time.Duration) string {
 	if w := shortWindow(a, now); w.State == WindowKnown && w.UsedPercent >= 100 {
 		return "5h_limited"
 	}
-	if h, ok := a.Extra["relay_health"].(string); ok && (h != "ok" || now.Sub(parseSampledAt(a.Extra["relay_checked_at"])) > 45*time.Minute) {
+	// relay-sync's verdict on the upstream counts only while it is fresh. A
+	// stale one means the sync stopped, not that the relay stopped serving:
+	// the account is then judged by its own sub2api signals above.
+	if h, ok := a.Extra["relay_health"].(string); ok && h != "ok" && now.Sub(parseSampledAt(a.Extra["relay_checked_at"])) <= relayHealthMaxAge {
 		return "relay_down"
 	}
 	return "ok"

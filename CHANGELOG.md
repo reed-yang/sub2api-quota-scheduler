@@ -9,6 +9,9 @@ All notable changes to this project are documented here. The format follows
 - Add per-group `rate_limit_grace_minutes`: a sub2api rate limit that ends
   within it no longer moves the account to the unhealthy tier (default 0,
   unchanged).
+- A relay-sync health verdict older than 45 minutes is ignored instead of
+  marking the relay `relay_down`: a stopped sync no longer demotes a relay
+  that still serves. The relay is judged by its own sub2api signals.
 
 ## [0.6.1] - 2026-12-15
 

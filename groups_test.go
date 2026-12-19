@@ -92,6 +92,24 @@ func TestSignalsAndHealth(t *testing.T) {
 	if healthWithGrace(b, testNow, 30*time.Minute) != "rate_limited" {
 		t.Fatal("long rate limit outside grace")
 	}
+	r := APIAccount{Platform: "openai", Status: "active", Schedulable: true, Extra: map[string]any{
+		"relay_health": "exhausted", "relay_checked_at": testNow.Add(-10 * time.Minute).Format(time.RFC3339)}}
+	if health(r, testNow) != "relay_down" {
+		t.Fatal("fresh relay verdict")
+	}
+	r.Extra["relay_checked_at"] = testNow.Add(-2 * time.Hour).Format(time.RFC3339)
+	if health(r, testNow) != "ok" {
+		t.Fatal("stale relay verdict must not demote")
+	}
+	r.Extra["relay_health"] = "ok"
+	if health(r, testNow) != "ok" {
+		t.Fatal("stale ok relay verdict")
+	}
+	delete(r.Extra, "relay_checked_at")
+	r.Extra["relay_health"] = "exhausted"
+	if health(r, testNow) != "ok" {
+		t.Fatal("undated relay verdict")
+	}
 }
 
 func TestCreditSnapshotAndEvents(t *testing.T) {

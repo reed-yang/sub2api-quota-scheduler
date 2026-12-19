@@ -313,6 +313,7 @@ See [`deploy/config.example.json`](deploy/config.example.json).
 | `lookahead_hours` | `72` | how early an expiring window becomes urgent |
 | `min_urgent_headroom_percent` | `5` | minimum unused percent worth promoting for |
 | `hysteresis_ratio` | `0.2` | relative pressure gap needed to reorder two urgent accounts |
+| `rate_limit_grace_minutes` | `0` | ignore a sub2api rate limit that ends within this many minutes (sub2api skips the account itself) |
 | `default_ceiling_percent` | `95` | default 7d reserve for `enforce_ceiling` accounts; unreserved accounts use 100% |
 | `default_fable_ceiling_percent` | `95` | default `7d_oi` reserve for `enforce_ceiling` accounts; unreserved accounts use 100% |
 | `fable_model_pattern` | `claude-fable-*` | routing pattern installed for the Fable reserve |

@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- Add per-group `rate_limit_grace_minutes`: a sub2api rate limit that ends
+  within it no longer moves the account to the unhealthy tier (default 0,
+  unchanged).
+
 ## [0.6.1] - 2026-12-15
 
 - Fetch public reset signals in a separate credential-free unit for

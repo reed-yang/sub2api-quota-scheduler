@@ -65,6 +65,10 @@ type Config struct {
 	DefaultCeilingPercent      float64 `json:"default_ceiling_percent"`
 	DefaultFableCeilingPercent float64 `json:"default_fable_ceiling_percent"`
 	FableModelPattern          string  `json:"fable_model_pattern"`
+	// RateLimitGraceMinutes ignores a sub2api rate limit that ends within this
+	// many minutes: sub2api already skips the account until then, and demoting
+	// it only reorders priorities for one or two runs. 0 keeps every limit.
+	RateLimitGraceMinutes float64 `json:"rate_limit_grace_minutes,omitempty"`
 	// DrainHours enables "drain mode": when a non-exempt subscription resets
 	// within this many hours, group routing sends DrainModelPattern to that
 	// account alone so existing sessions move onto it too. 0 disables.

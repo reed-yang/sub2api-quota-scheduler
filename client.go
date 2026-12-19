@@ -420,7 +420,7 @@ func SnapshotsFromAPI(cfg *Config, accounts []APIAccount, now time.Time) []Accou
 			s.Academic = p.Plan == "sci"
 			s.GPT = true
 		}
-		s.Health = health(a, now)
+		s.Health = healthWithGrace(a, now, time.Duration(cfg.RateLimitGraceMinutes*float64(time.Minute)))
 		s.WinFable = NormalizeWindow(a.Extra["passive_usage_7d_oi_utilization"], a.Extra["passive_usage_7d_oi_reset"], a.Extra["passive_usage_sampled_at"], now)
 		out = append(out, s)
 	}

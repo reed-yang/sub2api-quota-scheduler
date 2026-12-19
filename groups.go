@@ -38,6 +38,12 @@ func shortWindow(a APIAccount, now time.Time) Window {
 }
 
 func health(a APIAccount, now time.Time) string {
+	return healthWithGrace(a, now, 0)
+}
+
+// healthWithGrace is health, except that a rate limit ending within grace
+// does not count.
+func healthWithGrace(a APIAccount, now time.Time, grace time.Duration) string {
 	if strings.Contains(a.ErrorMessage, "401") {
 		return "auth_error"
 	}
@@ -50,7 +56,7 @@ func health(a APIAccount, now time.Time) string {
 	if parseSampledAt(a.TempOff).After(now) || parseSampledAt(a.Overload).After(now) {
 		return "temp_off"
 	}
-	if parseSampledAt(a.RateReset).After(now) {
+	if parseSampledAt(a.RateReset).After(now.Add(grace)) {
 		return "rate_limited"
 	}
 	if w := shortWindow(a, now); w.State == WindowKnown && w.UsedPercent >= 100 {

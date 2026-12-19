@@ -83,6 +83,15 @@ func TestSignalsAndHealth(t *testing.T) {
 	if health(a, testNow) != "5h_limited" {
 		t.Fatal("5h exhaustion")
 	}
+	b := APIAccount{Platform: "openai", Status: "active", Schedulable: true, Extra: map[string]any{},
+		RateReset: testNow.Add(10 * time.Minute).Format(time.RFC3339)}
+	if health(b, testNow) != "rate_limited" || healthWithGrace(b, testNow, 30*time.Minute) != "ok" {
+		t.Fatal("short rate limit within grace")
+	}
+	b.RateReset = testNow.Add(2 * time.Hour).Format(time.RFC3339)
+	if healthWithGrace(b, testNow, 30*time.Minute) != "rate_limited" {
+		t.Fatal("long rate limit outside grace")
+	}
 }
 
 func TestCreditSnapshotAndEvents(t *testing.T) {
